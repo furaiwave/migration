@@ -1,6 +1,11 @@
 {$APP_DOMAIN} {
-    # Bound the combined multipart body before forwarding uploads into application memory.
-    request_body {
+    # 1 TB of source files plus a bounded allowance for multipart headers.
+    @tableUpload path /dbf/parse-multiple
+    request_body @tableUpload {
+        max_size 1000001048576
+    }
+    @otherRequests not path /dbf/parse-multiple
+    request_body @otherRequests {
         max_size 128MB
     }
     encode zstd gzip

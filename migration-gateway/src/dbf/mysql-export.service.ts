@@ -1,3 +1,4 @@
+import type { ByteSource } from '../file-bytes';
 import { exportComment } from './export-comment';
 import type { ExpectedColumn } from './mysql-schema';
 import { Injectable, NotFoundException } from '@nestjs/common';
@@ -8,7 +9,6 @@ import {
   fieldBytes,
   isDbase7,
   iterateRecords,
-  recordNumberOf,
   type RecordSet,
 } from '../addon';
 import { createDecoder, type TextDecoderLike } from '../codepages';
@@ -55,6 +55,9 @@ const TABLE_COLLATION = 'utf8mb4_unicode_ci';
 // Key columns compare byte-for-byte, the same way uniqueness is checked here.
 const KEY_COLLATION = 'utf8mb4_bin';
 const QUALITY_EXAMPLES = 3;
+// Inference keeps sets of distinct values. Bound that optional analysis across the whole session.
+const KEY_ANALYSIS_BYTES = 128 * 1024 * 1024;
+const KEY_ANALYSIS_ROWS = 1_000_000;
 const EXAMPLE_CHARS = 60;
 // InnoDB limits (DYNAMIC row format): key size in bytes, columns per index, secondary indexes per table.
 const MAX_KEY_BYTES = 3072;
@@ -245,7 +248,9 @@ function decodeValue(
 
   switch (column.kind) {
     case 'text': {
-      const s = decoder.decode(slice).replace(/\0+$/, '').trimEnd();
+      const decoded = decoder.decode(slice);
+      const s =
+        column.field.type === 'V' ? decoded : decoded.replace(/[ \0]+$/, '');
       return s === '' && emptyStringsAsNull ? null : s;
     }
     case 'number':
@@ -277,7 +282,7 @@ function decodeValue(
     }
     case 'memoBinary': {
       const data = memo?.read(memoBlockOf(slice));
-      return data && data.length > 0 ? data.toString('hex') : null;
+      return data ? data.toString('hex') : null;
     }
   }
 }
@@ -312,31 +317,27 @@ function lossReason(
     case 'number':
       return slice.toString('latin1').trim() === ''
         ? null
-        : 'not a number; becomes NULL';
+        : 'invalid numeric value';
     case 'date': {
       const raw = slice.toString('latin1').trim();
-      return raw === '' || /^0+$/.test(raw)
-        ? null
-        : 'invalid date; becomes NULL';
+      return raw === '' || /^0+$/.test(raw) ? null : 'invalid date';
     }
     case 'datetime':
       return slice.every((b) => b === 0 || b === 0x20)
         ? null
-        : 'invalid date or time; becomes NULL';
+        : 'invalid date or time';
     case 'bool':
       return ' ?\0'.includes(String.fromCharCode(slice[0] ?? 0x20))
         ? null
-        : 'not T/F/Y/N; becomes NULL';
+        : 'invalid logical value';
     case 'double':
-      return 'not a finite number; becomes NULL';
+      return 'invalid floating-point value';
     case 'memoText':
     case 'memoBinary': {
       const block = memoBlockOf(slice);
       if (block === 0) return null;
-      if (!memo) return 'memo file (.fpt/.dbt) was not uploaded; becomes NULL';
-      return memo.read(block)
-        ? null
-        : 'block is missing from the memo file; becomes NULL';
+      if (!memo) return 'memo file (.fpt/.dbt) is required to copy this value';
+      return memo.read(block) ? null : 'block is missing from the memo file';
     }
     default:
       return null;
@@ -481,7 +482,7 @@ interface TableSpec {
   readonly fileName: FileName;
   readonly table: string;
   readonly result: DbfParseResult;
-  readonly source: Buffer;
+  readonly source: ByteSource;
   readonly encoding: string;
   readonly decoder: TextDecoderLike;
   readonly memo: MemoReader | null;
@@ -724,19 +725,6 @@ function* sqlText(chunks: Iterable<SqlChunk>): Generator<string> {
   for (const chunk of chunks) yield chunk.sql;
 }
 
-function countRecords(
-  source: Buffer,
-  header: DbfParseResult['header'],
-  set: RecordSet,
-): number {
-  let n = 0;
-  for (const record of iterateRecords(source, header, set)) {
-    void record;
-    n++;
-  }
-  return n;
-}
-
 /**
  * Runs `alter` only when the named constraint is not there yet. Append and sync write into tables
  * an earlier run created, and MySQL has no ADD CONSTRAINT IF NOT EXISTS.
@@ -908,9 +896,13 @@ export class MysqlExportService {
           nullable: c.nullable,
         })),
         records: function* (set: RecordSet) {
-          for (const record of iterateRecords(t.source, t.result.header, set)) {
+          for (const { record, recno } of iterateRecords(
+            t.source,
+            t.result.header,
+            set,
+          )) {
             yield {
-              recno: recordNumberOf(t.source, t.result.header, record),
+              recno,
               values: columns.map((c) =>
                 set === 'deleted'
                   ? decodeValue(c, record, t, options.emptyStringsAsNull)
@@ -1005,7 +997,8 @@ export class MysqlExportService {
         if ((field.type as string) === NULL_FLAGS_FIELD_TYPE) continue;
         const mapping = mapField(field, result.header.typeByte);
         if (!mapping) {
-          skippedFields.push(describeField(field));
+          if (columnOverrides[field.name]?.exclude !== true)
+            skippedFields.push(describeField(field));
           continue;
         }
         const columnOverride = columnOverrides[field.name] ?? {};
@@ -1100,8 +1093,8 @@ export class MysqlExportService {
         decoder: createDecoder(encoding),
         memo,
         memoFile: source.memo?.fileName ?? null,
-        rowCount: countRecords(source.dbf, result.header, 'live'),
-        deletedCount: countRecords(source.dbf, result.header, 'deleted'),
+        rowCount: result.totalRecords,
+        deletedCount: result.header.recordCount - result.totalRecords,
         deletedTable: null,
         columns,
         skippedFields,
@@ -1124,12 +1117,28 @@ export class MysqlExportService {
     }
 
     // A FoxPro candidate key is the developer's own primary key; it goes first so links do not pick another.
-    if (options.indexes)
+    const includedTables = tables.filter((table) => !table.excluded);
+    const analyzeKeys =
+      includedTables.reduce((sum, table) => sum + table.source.length, 0) <=
+        KEY_ANALYSIS_BYTES &&
+      includedTables.reduce((sum, table) => sum + table.rowCount, 0) <=
+        KEY_ANALYSIS_ROWS;
+    if (options.indexes && analyzeKeys)
       this.primaryKeysFromCandidates(tables, options, warnings);
+    if (
+      !analyzeKeys &&
+      (options.indexes ||
+        options.foreignKeys ||
+        includedTables.some(primaryKeyOf))
+    )
+      warnings.push(
+        'Large file set: automatic primary and foreign key inference is disabled. Explicit keys are validated by the destination. All selected rows are copied.',
+      );
 
-    const { foreignKeys, accepted } = options.foreignKeys
-      ? this.planForeignKeys(tables, relationships, options)
-      : { foreignKeys: [], accepted: [] };
+    const { foreignKeys, accepted } =
+      options.foreignKeys && analyzeKeys
+        ? this.planForeignKeys(tables, relationships, options)
+        : { foreignKeys: [], accepted: [] };
 
     // Row size and MySQL index rules mean nothing to a document database; it plans its own indexes.
     if (target === 'mysql') {
@@ -1170,7 +1179,24 @@ export class MysqlExportService {
       }
     }
 
-    const quality = this.assessQuality(tables, options, target);
+    const quality = this.assessQuality(tables, options, target, analyzeKeys);
+    for (const table of tables) {
+      if (options.overrides[table.fileName]?.exclude || !options.includeData)
+        continue;
+      for (const name of table.skippedFields) {
+        quality.push({
+          fileName: table.fileName,
+          table: table.table,
+          dbfField: name,
+          column: name,
+          problem:
+            'Unsupported source field. Explicitly exclude it or use a compatible source format.',
+          effect: 'fail',
+          count: table.rowCount + (table.deletedTable ? table.deletedCount : 0),
+          examples: [],
+        });
+      }
+    }
     return { options, tables, foreignKeys, accepted, quality, warnings };
   }
 
@@ -1705,7 +1731,11 @@ export class MysqlExportService {
         { values: new Map<string, number>(), unique: true, hasNull: false },
       ]),
     );
-    for (const record of iterateRecords(table.source, table.result.header)) {
+    for (const { record } of iterateRecords(
+      table.source,
+      table.result.header,
+      'live',
+    )) {
       for (const [column, s] of stats) {
         const value = decodeValue(
           column,
@@ -1733,6 +1763,7 @@ export class MysqlExportService {
     tables: readonly TableSpec[],
     options: MysqlExportOptions,
     engine: PlanTarget,
+    analyzeKeys: boolean,
   ): MysqlQualityIssue[] {
     const mysql = engine === 'mysql';
     const issues = new Map<
@@ -1792,7 +1823,7 @@ export class MysqlExportService {
 
       const keySeen = new Map<ColumnSpec, Set<string>>(
         columns
-          .filter((c) => c.key !== null)
+          .filter((c) => analyzeKeys && c.key !== null)
           .map((c) => [c, new Set<string>()]),
       );
       if (!options.includeData) continue;
@@ -1805,7 +1836,7 @@ export class MysqlExportService {
         sets.push({ set: 'deleted', target: table.deletedTable, keyed: false });
 
       for (const { set, target, keyed } of sets) {
-        for (const record of iterateRecords(
+        for (const { record } of iterateRecords(
           table.source,
           table.result.header,
           set,
@@ -1836,7 +1867,7 @@ export class MysqlExportService {
                   target,
                   column,
                   loss,
-                  'null',
+                  'fail',
                   rawDisplay(column, record, table.decoder),
                 );
               if (keyed && !column.nullable)
@@ -2146,7 +2177,7 @@ export class MysqlExportService {
       return chunk;
     };
 
-    for (const record of iterateRecords(
+    for (const { record, recno } of iterateRecords(
       table.source,
       table.result.header,
       set,
@@ -2163,10 +2194,7 @@ export class MysqlExportService {
           ),
         ),
       );
-      if (deleted)
-        values.unshift(
-          String(recordNumberOf(table.source, table.result.header, record)),
-        );
+      if (deleted) values.unshift(String(recno));
       const row = `(${values.join(', ')})`;
       batch.push(row);
       batchChars += row.length;
@@ -2196,7 +2224,11 @@ export class MysqlExportService {
       table: table.table,
     };
     let batch: string[] = [];
-    for (const record of iterateRecords(table.source, table.result.header)) {
+    for (const { record } of iterateRecords(
+      table.source,
+      table.result.header,
+      'live',
+    )) {
       batch.push(
         `(${sqlLiteral(pk.kind, decodeValue(pk, record, table, options.emptyStringsAsNull))})`,
       );

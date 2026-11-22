@@ -1,7 +1,8 @@
+import { SeenKeys } from './seen-keys';
 import { Injectable } from '@nestjs/common';
 import { BSON, MongoClient, type Db } from 'mongodb';
 import { createClient, RESP_TYPES } from 'redis';
-import { createHash, randomUUID } from 'crypto';
+import { randomUUID } from 'crypto';
 import type {
   MigrationConnection,
   MigrationMode,
@@ -85,9 +86,15 @@ class MongoSource implements Source {
       }));
   }
   async *read(object: MigrationObject, signal: AbortSignal) {
-    const cursor = this.db
-      .collection(object.name)
-      .find({}, { batchSize: 250, promoteValues: false, bsonRegExp: true });
+    const cursor = this.db.collection(object.name).find(
+      {},
+      {
+        batchSize: 64,
+        noCursorTimeout: true,
+        promoteValues: false,
+        bsonRegExp: true,
+      },
+    );
     const abort = () => {
       void cursor.close().catch(() => {});
     };
@@ -96,10 +103,20 @@ class MongoSource implements Source {
       signal.throwIfAborted();
       for await (const document of cursor) {
         signal.throwIfAborted();
-        yield {
+        const row = {
           _id: BSON.EJSON.stringify(document._id, { relaxed: false }),
           document: BSON.EJSON.stringify(document, { relaxed: false }),
         };
+        const restored = bsonRow(object, row);
+        if (
+          !Buffer.from(BSON.serialize(document)).equals(
+            BSON.serialize(restored),
+          )
+        )
+          throw new MigrationError(
+            'A BSON document cannot be represented without changing its data.',
+          );
+        yield row;
       }
     } finally {
       signal.removeEventListener('abort', abort);
@@ -148,10 +165,23 @@ class MongoTarget implements Target {
     }
   }
   async write(object: PlannedObject, row: Row): Promise<boolean> {
-    await this.db
+    const result = await this.db
       .collection(this.staging.get(object.targetName)!)
-      .insertOne(bsonRow(object.source, row));
+      .insertOne(bsonRow(object.source, row), {
+        writeConcern: { w: 'majority' },
+      });
+    if (!result.acknowledged)
+      throw new MigrationError('MongoDB did not acknowledge the insert.');
     return true;
+  }
+  async verify(object: PlannedObject, expectedRows: number) {
+    const count = await this.db
+      .collection(this.staging.get(object.targetName)!)
+      .countDocuments({}, { hint: '_id_' });
+    if (count !== expectedRows)
+      throw new MigrationError(
+        'Destination document count does not match the source.',
+      );
   }
   async commit() {
     for (const [destination, temporary] of this.staging) {
@@ -198,38 +228,42 @@ class RedisSource implements Source {
   }
   async *read(_object: MigrationObject, signal: AbortSignal) {
     let cursor = '0';
-    // SCAN can return a key more than once. Keep fingerprints, never entire values.
-    const seen = new Set<string>();
-    do {
-      signal.throwIfAborted();
-      const page = await this.client.scan(cursor, { COUNT: 250 });
-      cursor = String(page.cursor);
-      for (const key of page.keys) {
+    const seen = new SeenKeys();
+    try {
+      do {
         signal.throwIfAborted();
-        const fingerprint = createHash('sha256').update(key).digest('hex');
-        if (seen.has(fingerprint)) continue;
-        seen.add(fingerprint);
-        const started = Date.now();
-        const replies = await this.client
-          .multi()
-          .dump(key)
-          .pTTL(key)
-          .type(key)
-          .exec();
-        const dump = replies[0];
-        const ttl = Number(replies[1]);
-        const keyType = replies[2];
-        if (typeof keyType !== 'string' && !Buffer.isBuffer(keyType))
-          throw new MigrationError('Invalid Redis key type reply');
-        if (!dump || ttl === -2) continue;
-        yield {
-          key: Buffer.from(key),
-          type: Buffer.isBuffer(keyType) ? keyType.toString() : keyType,
-          dump: Buffer.from(dump as unknown as Buffer),
-          expiresAt: ttl >= 0 ? String(started + ttl) : null,
-        };
-      }
-    } while (cursor !== '0');
+        const page = await this.client.scan(cursor, { COUNT: 250 });
+        cursor = String(page.cursor);
+        for (const key of page.keys) {
+          signal.throwIfAborted();
+          if (!(await seen.add(key))) continue;
+          const started = Date.now();
+          const replies = await this.client
+            .multi()
+            .dump(key)
+            .pTTL(key)
+            .type(key)
+            .exec();
+          const dump = replies[0];
+          const ttl = Number(replies[1]);
+          const keyType = replies[2];
+          if (typeof keyType !== 'string' && !Buffer.isBuffer(keyType))
+            throw new MigrationError('Invalid Redis key type reply');
+          if (!dump || ttl === -2)
+            throw new MigrationError(
+              'A Redis key expired or disappeared before it could be copied.',
+            );
+          yield {
+            key: Buffer.from(key),
+            type: Buffer.isBuffer(keyType) ? keyType.toString() : keyType,
+            dump: Buffer.from(dump as unknown as Buffer),
+            expiresAt: ttl >= 0 ? String(started + ttl) : null,
+          };
+        }
+      } while (cursor !== '0');
+    } finally {
+      seen.close();
+    }
   }
   close() {
     if (this.client.isOpen) this.client.destroy();
@@ -266,11 +300,15 @@ class RedisTarget implements Target {
       const expires = row.expiresAt === null ? null : Number(row.expiresAt);
       if (expires !== null && expires <= Date.now()) return false;
       // RESTORE without REPLACE refuses existing keys and preserves binary keys and native Redis types.
-      await this.client.restore(
+      const reply = await this.client.restore(
         key,
         expires === null ? 0 : Math.max(1, expires - Date.now()),
         row.dump as Buffer,
       );
+      if (String(reply) !== 'OK')
+        throw new MigrationError(
+          'Redis did not confirm that the key was restored.',
+        );
     } else {
       const key =
         this.prefix +

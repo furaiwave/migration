@@ -5,6 +5,8 @@ import tailwindcss from "@tailwindcss/vite"
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  worker: { format: "es" },
+  optimizeDeps: { include: ["sql.js"], exclude: ["@electric-sql/pglite"] },
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src"),

@@ -139,7 +139,12 @@ function mysqlSetup(idType = 'N') {
 }
 function mongoSetup() {
   const collection = {
-    insertMany: jest.fn<Promise<void>, unknown[]>(() => Promise.resolve()),
+    insertMany: jest.fn<
+      Promise<{ acknowledged: boolean; insertedCount: number }>,
+      [unknown[]]
+    >((docs) =>
+      Promise.resolve({ acknowledged: true, insertedCount: docs.length }),
+    ),
     countDocuments: jest.fn<Promise<number>, unknown[]>(() =>
       Promise.resolve(1),
     ),
@@ -276,9 +281,12 @@ test.each(['last write', 'verification', 'server version'] as const)(
     const pending = deferred<void>();
     let waiting = false;
     if (phase === 'last write')
-      collection.insertMany.mockImplementation(() => {
+      collection.insertMany.mockImplementation((docs) => {
         waiting = true;
-        return pending.promise;
+        return pending.promise.then(() => ({
+          acknowledged: true,
+          insertedCount: docs.length,
+        }));
       });
     if (phase === 'verification')
       collection.countDocuments.mockImplementation(() => {
@@ -380,9 +388,12 @@ test.each(['mysql', 'mongo'] as const)(
       const { service, client, collection } = mongoSetup();
       const pending = deferred<void>();
       let writing = false;
-      collection.insertMany.mockImplementation(() => {
+      collection.insertMany.mockImplementation((docs) => {
         writing = true;
-        return pending.promise;
+        return pending.promise.then(() => ({
+          acknowledged: true,
+          insertedCount: docs.length,
+        }));
       });
       const job = await service.startImport(session(), [], options, {
         uri: 'mongodb://localhost',

@@ -1,3 +1,4 @@
+import { startWithSession } from '../types/dbf-session.types';
 import {
   BadRequestException,
   Injectable,
@@ -40,6 +41,7 @@ const JOB_TTL_MS = 60 * 60 * 1000;
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
 
 export function describeMongoError(err: unknown): string {
+  if (err instanceof BadRequestException) return err.message;
   const e =
     err && typeof err === 'object'
       ? (err as { name?: unknown; code?: unknown; codeName?: unknown })
@@ -150,62 +152,75 @@ export class MongoImportService {
     options: MongoExportOptions,
     input: MongoConnectionInput,
   ): Promise<MongoImportStatus> {
-    this.checkRunning();
-    if (!options.database)
-      throw new BadRequestException('Specify the destination database name');
-
-    const { plan, ops } = this.exportService.operations(
-      session,
-      relationships,
-      options,
-    );
-    const blocking = plan.quality.filter((q) => q.effect === 'fail');
-    if (blocking.length > 0) {
-      const list = blocking
-        .slice(0, 3)
-        .map((q) => `${q.table}.${q.column}: ${q.problem}`)
-        .join('; ');
-      throw new BadRequestException(
-        `Data issues that would cause MongoDB to reject the import: ${blocking.length}. Fix them in the plan first (${list}${blocking.length > 3 ? '; …' : ''})`,
-      );
-    }
-
-    const client = await this.connect(input);
-    if (this.stopping) {
-      await client.close().catch(() => {});
+    return startWithSession(session, async (release) => {
       this.checkRunning();
-    }
-    const collections = plan.collections.filter((c) => !c.excluded);
-    const withDeleted = collections.filter((c) => c.deletedCollection !== null);
-    const job: ImportJob = {
-      id: randomUUID(),
-      database: options.database,
-      startedAt: Date.now(),
-      state: 'running',
-      cancelRequested: false,
-      progress: {
-        phase: 'collections',
-        collectionIndex: 0,
-        collectionCount: collections.length + withDeleted.length,
-        collection: null,
-        collectionRowsDone: 0,
-        collectionRows: 0,
-        rowsDone: 0,
-        rowsTotal: options.includeData
-          ? collections.reduce((n, c) => n + c.rowCount, 0) +
-            withDeleted.reduce((n, c) => n + c.deletedRows, 0)
-          : 0,
-        indexesDone: 0,
-        indexesTotal: collections.reduce(
-          (n, c) => n + c.indexes.filter((ix) => ix.status === 'create').length,
-          0,
-        ),
-      },
-    };
-    this.forgetOldJobs();
-    this.jobs.set(job.id, job);
-    job.done = this.run(job, plan, ops, client, options, input, session.id);
-    return this.statusOf(job);
+      if (!options.database)
+        throw new BadRequestException('Specify the destination database name');
+
+      const { plan, ops } = this.exportService.operations(
+        session,
+        relationships,
+        options,
+      );
+      const blocking = plan.quality.filter((q) => q.effect === 'fail');
+      if (blocking.length > 0) {
+        const list = blocking
+          .slice(0, 3)
+          .map((q) => `${q.table}.${q.column}: ${q.problem}`)
+          .join('; ');
+        throw new BadRequestException(
+          `Data issues that would cause MongoDB to reject the import: ${blocking.length}. Fix them in the plan first (${list}${blocking.length > 3 ? '; …' : ''})`,
+        );
+      }
+
+      const client = await this.connect(input);
+      if (this.stopping) {
+        await client.close().catch(() => {});
+        this.checkRunning();
+      }
+      const collections = plan.collections.filter((c) => !c.excluded);
+      const withDeleted = collections.filter(
+        (c) => c.deletedCollection !== null,
+      );
+      const job: ImportJob = {
+        id: randomUUID(),
+        database: options.database,
+        startedAt: Date.now(),
+        state: 'running',
+        cancelRequested: false,
+        progress: {
+          phase: 'collections',
+          collectionIndex: 0,
+          collectionCount: collections.length + withDeleted.length,
+          collection: null,
+          collectionRowsDone: 0,
+          collectionRows: 0,
+          rowsDone: 0,
+          rowsTotal: options.includeData
+            ? collections.reduce((n, c) => n + c.rowCount, 0) +
+              withDeleted.reduce((n, c) => n + c.deletedRows, 0)
+            : 0,
+          indexesDone: 0,
+          indexesTotal: collections.reduce(
+            (n, c) =>
+              n + c.indexes.filter((ix) => ix.status === 'create').length,
+            0,
+          ),
+        },
+      };
+      this.forgetOldJobs();
+      this.jobs.set(job.id, job);
+      job.done = this.run(
+        job,
+        plan,
+        ops,
+        client,
+        options,
+        input,
+        session.id,
+      ).finally(release);
+      return this.statusOf(job);
+    });
   }
 
   getStatus(jobId: string): MongoImportStatus {
@@ -308,11 +323,20 @@ export class MongoImportService {
         checkCancelled();
         const importedRows = await db.collection(name).countDocuments({});
         checkCancelled();
+        const expected = options.includeData ? expectedRows : 0;
+        if (
+          !Number.isSafeInteger(importedRows) ||
+          importedRows < expected ||
+          (options.writeMode === 'replace' && importedRows !== expected)
+        )
+          throw new BadRequestException(
+            'Destination document count does not match the planned data.',
+          );
         verified.push({
           fileName,
           collection: name,
           role,
-          expectedRows: options.includeData ? expectedRows : 0,
+          expectedRows: expected,
           importedRows,
           sync: sync ? countsOf(name) : undefined,
         });
@@ -403,10 +427,18 @@ export class MongoImportService {
         await collection.deleteMany({});
         if (countsOf) countsOf(op.collection).reloaded = true;
         return;
-      case 'insert':
-        await collection.insertMany([...op.docs], { ordered: true });
-        if (countsOf) countsOf(op.collection).inserted += op.docs.length;
+      case 'insert': {
+        const result = await collection.insertMany([...op.docs], {
+          ordered: true,
+          writeConcern: { w: 'majority' },
+        });
+        if (!result.acknowledged || result.insertedCount !== op.docs.length)
+          throw new BadRequestException(
+            'MongoDB did not confirm every document insert.',
+          );
+        if (countsOf) countsOf(op.collection).inserted += result.insertedCount;
         return;
+      }
       case 'upsert': {
         const result = await collection.bulkWrite(
           op.docs.map((d) => ({

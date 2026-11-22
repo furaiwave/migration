@@ -8,7 +8,7 @@ Table-file imports keep their existing workflow. Open **Between databases** from
 2. Load the source structure. Choose up to 200 tables or collections and edit destination names. Redis exposes its selected database as a single keys object.
 3. For PostgreSQL or MSSQL choose a destination schema, which must already exist (public or dbo by default). For Redis choose a key prefix.
 4. Build and review the plan, including destination types and conversion warnings. Building a plan reads metadata and checks destination availability; it does not copy data.
-5. Start the reviewed plan. Progress shows records read, written and skipped. Stop requests cancel the job before commit. The last job ID survives a browser reload.
+5. Start the reviewed plan. Progress shows source bytes and records read, written and skipped. Stop requests cancel the job before commit. The last job ID survives a browser reload.
 
 Plans expire after 15 minutes and can start only once. Starting rechecks the source schema and destination names. Credentials stay in process memory for the plan/job lifetime and are never included in plan/status responses, browser storage or activity logs. Unused expired plans are removed by a timer. Completed job status remains available for one hour in the running gateway process; jobs and plans do not survive a gateway restart.
 
@@ -40,9 +40,15 @@ SQL dates and timestamps use text to preserve fractional seconds, timezone offse
 
 This is a data migration. Primary/foreign key constraints, secondary indexes, triggers, users, defaults and computed expressions are not recreated. SQL views and MongoDB views are excluded. Nonstandard SQL types use their driver's textual/JSON representation. Native data type recreation can be extended through the shared column model and destination adapters.
 
-Redis output keys are prefix:object:row for SQL/MongoDB records and prefix:object:original-key for native Redis records; the original key suffix remains binary. Existing keys are never replaced. DUMP payloads need a compatible Redis version and installed modules to be restored. Redis-to-Redis requires INFO server permission to reject the same server/database even through hostname aliases. Expired keys are skipped. SCAN may repeat keys, so the reader keeps key fingerprints in memory; record values are streamed one at a time.
+Redis output keys are prefix:object:row for SQL/MongoDB records and prefix:object:original-key for native Redis records; the original key suffix remains binary. Existing keys are never replaced. DUMP payloads need a compatible Redis version and installed modules to be restored. Redis-to-Redis requires INFO server permission to reject the same server/database even through hostname aliases. A key that disappears after SCAN causes the job to fail. SCAN may repeat keys, so the reader keeps fingerprints in a bounded memory set and uses a disk-backed index for larger databases. Record values are streamed one at a time.
 
 Canonical Extended JSON preserves BSON types and nested structures: [MongoDB driver documentation](https://www.mongodb.com/docs/drivers/node/current/data-formats/extended-json/). Redis payloads use [DUMP](https://redis.io/docs/latest/commands/dump/) and RESTORE.
+
+## Transfer size and verification
+
+One migration accepts up to 1 TB (1,000,000,000,000 bytes) across all selected objects. This counts logical source data as it is read, including UTF-8 text and binary bytes. Database table size, compression, indexes and destination storage requirements differ from this value. The plan and job status expose the limit and bytes read through REST and GraphQL.
+
+The SQL adapters require one confirmed insert per record. The MySQL adapter fails on insert warnings. SQL rows are counted in the destination transaction before commit. MongoDB requires acknowledged inserts and checks the document count before publishing a collection. Redis requires an acknowledged write for each key. A count mismatch, skipped record or byte limit violation fails the job before commit. Rollback and partial results follow the destination rules below.
 
 ## Failure and consistency
 

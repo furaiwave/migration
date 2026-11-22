@@ -1,3 +1,4 @@
+import type { ByteSource } from '../file-bytes';
 import type {
   SessionId,
   FileName,
@@ -10,18 +11,18 @@ export type ParsedFileMap = ReadonlyMap<FileName, DbfParseResult>;
 export interface MemoSource {
   readonly fileName: string;
   readonly format: MemoFormat;
-  readonly buffer: Buffer;
+  readonly buffer: ByteSource;
 }
 
 /** A table's structural index file (CLIENTS.CDX next to CLIENTS.DBF). */
 export interface IndexSource {
   readonly fileName: string;
-  readonly buffer: Buffer;
+  readonly buffer: ByteSource;
 }
 
 /** Raw uploaded bytes, kept so the full table can be exported later. */
 export interface DbfSource {
-  readonly dbf: Buffer;
+  readonly dbf: ByteSource;
   readonly memo: MemoSource | null;
   readonly index: IndexSource | null;
 }
@@ -30,6 +31,7 @@ export type SourceFileMap = ReadonlyMap<FileName, DbfSource>;
 
 export interface DbfSession {
   readonly id: SessionId;
+  readonly retain?: () => () => void;
   readonly createdAt: Date;
   readonly files: ParsedFileMap;
   readonly sources: SourceFileMap;
@@ -40,4 +42,18 @@ export interface DbfSession {
   readonly encodings: ReadonlyMap<FileName, string>;
   /** Preview size chosen at upload, reused when a table is re-read. */
   readonly previewRows: number;
+}
+
+/** Keep persisted source files available through startup and the background job. */
+export async function startWithSession<T>(
+  session: DbfSession,
+  start: (release: () => void) => Promise<T>,
+): Promise<T> {
+  const release = session.retain?.() ?? (() => {});
+  try {
+    return await start(release);
+  } catch (error) {
+    release();
+    throw error;
+  }
 }

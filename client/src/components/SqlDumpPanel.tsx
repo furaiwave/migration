@@ -1,80 +1,24 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useId, useMemo, useRef, useState } from "react";
 import { ArrowDown, Upload } from "lucide-react";
 import { translate } from "@/i18n";
 import { cn } from "@/lib/utils";
-import type { DumpDialect, DumpSchema, DumpTable } from "@/lib/sqlDump";
+import type { DumpSchema, DumpTable } from "@/lib/sqlDump";
+import type { DumpFormat, SqlDumpLoader } from "@/hooks/useSqlDump";
 import { Button } from "./ui/button";
 
-export function SqlDumpPanel() {
-  const [schema, setSchema] = useState<DumpSchema | null>(null);
-  const [fileName, setFileName] = useState("");
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [selected, setSelected] = useState("");
-  const [query, setQuery] = useState("");
-  const worker = useRef<Worker | null>(null);
-  const uploaded = useRef<File | null>(null);
+export function SqlDumpPanel({ dump, onOpenInEditor, navigationLocked }: {
+  dump: SqlDumpLoader;
+  onOpenInEditor(): void;
+  navigationLocked: boolean;
+}) {
+  const { schema, fileName, error, busy, format, chooseFormat, load, clear } = dump;
   const picker = useRef<HTMLInputElement | null>(null);
   const [dragging, setDragging] = useState(false);
-  const [dialect, setDialect] = useState<DumpDialect | "auto">("auto");
-
-  const stopWorker = () => {
-    const task = worker.current;
-    worker.current = null;
-    task?.terminate();
-  };
-  useEffect(() => () => {
-    const task = worker.current;
-    worker.current = null;
-    task?.terminate();
-  }, []);
-
-  const reset = () => {
-    stopWorker();
-    uploaded.current = null;
-    setSchema(null);
-    setDragging(false);
-    setError("");
-    setFileName("");
-    setBusy(false);
-    setSelected("");
-    setQuery("");
-  };
-  const load = (file?: File, format = dialect) => {
-    if (!file) return;
-    reset();
-    uploaded.current = file;
-    setFileName(file.name);
-    setBusy(true);
-    try {
-      if (file.size > 50 * 1024 * 1024) throw new Error("The SQL dump exceeds the 50 MB limit. Export the schema without data.");
-      const task = new Worker(new URL("../lib/sqlDump.worker.ts", import.meta.url), { type: "module" });
-      worker.current = task;
-      const fail = () => {
-        if (worker.current !== task) return;
-        setError("Could not read SQL dump.");
-        setBusy(false);
-        stopWorker();
-      };
-      task.onmessage = (event: MessageEvent<{ schema?: DumpSchema; error?: string }>) => {
-        if (worker.current !== task) return;
-        if (event.data.schema) setSchema(event.data.schema);
-        else setError(event.data.error ?? "Could not read SQL dump.");
-        setBusy(false);
-        stopWorker();
-      };
-      task.onerror = event => { event.preventDefault(); fail(); };
-      task.onmessageerror = fail;
-      task.postMessage({ file, dialect: format });
-    } catch (e) {
-      stopWorker();
-      setError(e instanceof Error ? e.message : "Could not read SQL dump.");
-      setBusy(false);
-    }
-  };
+  const [selection, setSelection] = useState<{ schema: DumpSchema; table: string; query: string } | null>(null);
+  const selected = schema && selection?.schema === schema ? selection.table : "";
+  const query = schema && selection?.schema === schema ? selection.query : "";
   const select = (table: string) => {
-    setSelected(table);
-    setQuery("");
+    if (schema) setSelection({ schema, table, query: "" });
   };
   const view = useMemo(() => {
     if (!schema) return { tables: [], links: [], foreignColumns: new Map<string, Set<string>>(), names: new Set<string>() };
@@ -113,11 +57,7 @@ export function SqlDumpPanel() {
     </header>
     <label className="flex flex-wrap items-center gap-3 text-sm">
       {translate("Format")}
-      <select className="h-9 border bg-background px-3" value={dialect} disabled={busy} onChange={e => {
-        const format = e.target.value as DumpDialect | "auto";
-        setDialect(format);
-        if (uploaded.current) load(uploaded.current, format);
-      }}>
+      <select className="h-9 border bg-background px-3" value={format} disabled={busy} onChange={e => chooseFormat(e.target.value as DumpFormat)}>
         <option value="auto">{translate("Automatic")}</option>
         <option value="postgres">PostgreSQL</option>
         <option value="mysql">MySQL / MariaDB</option>
@@ -143,7 +83,7 @@ export function SqlDumpPanel() {
     </div>
     {busy && <div className="flex items-center gap-3">
       <p role="status">{translate("Reading SQL dump\u2026")}</p>
-      <Button size="sm" variant="outline" onClick={reset}>{translate("Cancel")}</Button>
+      <Button size="sm" variant="outline" onClick={clear}>{translate("Cancel")}</Button>
     </div>}
     {error && <p role="alert" className="text-sm text-destructive">{translate(error)}</p>}
     {schema && <>
@@ -151,12 +91,13 @@ export function SqlDumpPanel() {
         <strong className="break-all">{fileName}</strong>
         <span>{translate("Tables")}: {schema.tables.length}</span>
         <span>{translate("Foreign keys")}: {schema.links.length}</span>
-        <Button variant="outline" size="sm" onClick={reset}>{translate("Clear")}</Button>
+        <Button variant="outline" size="sm" onClick={clear}>{translate("Clear")}</Button>
+        <Button size="sm" disabled={navigationLocked} onClick={onOpenInEditor}>{translate("Open in SQL editor")}</Button>
       </div>
       <p className="text-xs text-muted-foreground">{translate("Only declared foreign keys are shown. Dumps without constraints may have no links. This is a schema preview, not a full SQL validator.")}</p>
       <label className="flex flex-wrap items-center gap-3 text-sm">
         {translate("Filter tables")}
-        <input type="search" className="h-9 border bg-background px-3" value={query} onChange={e => { setQuery(e.target.value); setSelected(""); }} />
+        <input type="search" className="h-9 border bg-background px-3" value={query} onChange={e => setSelection({ schema, query: e.target.value, table: "" })} />
       </label>
       <RelationshipDiagram tables={view.tables} links={view.links} selected={selected} select={select} />
       <div className="grid min-w-0 gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(260px,1fr)]">

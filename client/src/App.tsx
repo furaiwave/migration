@@ -10,6 +10,8 @@ import { SqlDumpPanel } from "@/components/SqlDumpPanel";
 import { WorkspaceHome } from "@/components/WorkspaceHome";
 import { WorkspaceNavigation } from "@/components/WorkspaceNavigation";
 import { useWorkspaceNavigation } from "@/hooks/useWorkspaceNavigation";
+import { useSqlDump } from "@/hooks/useSqlDump";
+import type { SqlExplorerState } from "@/api/sql-editor.types";
 import { DatabaseMigrationPanel } from "@/components/DatabaseMigrationPanel";
 import { hasDatabaseMigrationJob } from "@/lib/databaseMigration";
 import { WorkspaceOverview } from "@/components/WorkspaceOverview";
@@ -49,6 +51,11 @@ export default function App() {
       fileImportEngines(lastSession()).length === 0,
   );
   const parse = useParseFiles();
+  const dump = useSqlDump();
+  const [sqlExplorer, setSqlExplorer] = useState<SqlExplorerState>({
+    source: "database",
+    panel: "schema",
+  });
   const navigationLocked = migrating || importing || parse.isPending;
   const {
     page,
@@ -232,11 +239,26 @@ export default function App() {
             <Suspense
               fallback={<p role="status">{translate("Loading editor…")}</p>}
             >
-              <SqlWorkspace />
+              <SqlWorkspace
+                dump={dump}
+                explorer={sqlExplorer}
+                onExplorerChange={setSqlExplorer}
+              />
             </Suspense>
           )}
         </div>
-        <div hidden={page !== "dump"}>{dumpOpened && <SqlDumpPanel />}</div>
+        <div hidden={page !== "dump"}>
+          {dumpOpened && (
+            <SqlDumpPanel
+              dump={dump}
+              navigationLocked={navigationLocked}
+              onOpenInEditor={() => {
+                setSqlExplorer({ source: "dump", panel: "schema" });
+                navigate("editor");
+              }}
+            />
+          )}
+        </div>
         <div hidden={page !== "files"}>
           <WorkspaceOverview
             session={session}

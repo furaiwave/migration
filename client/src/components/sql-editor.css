@@ -75,7 +75,7 @@
 }
 .sql-connection-form input:not([type="checkbox"]),
 .sql-connection-form select,
-.sql-table-search {
+.sql-dump-controls select {
   width: 100%;
   min-width: 0;
   border: 1px solid var(--border);
@@ -141,57 +141,58 @@
 .sql-schema-heading button.is-active {
   color: var(--foreground);
 }
-.sql-table-search {
-  width: calc(100% - 24px);
-  margin: 0 12px 10px;
+.sql-source-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+}
+.sql-dump-controls {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.sql-dump-controls label {
+  display: grid;
+  gap: 5px;
+}
+.sql-dump-controls > div,
+.sql-schema-selection > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
 }
 .sql-object-tree {
-  max-height: 480px;
-  overflow: auto;
-  padding-bottom: 12px;
+  padding: 0 8px 8px;
 }
-.sql-object-tree summary {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 9px 12px;
-  font-family: var(--font-mono);
-  font-size: 11px;
-  cursor: pointer;
-  list-style: none;
+.sql-sidebar .schema-browser-toolbar {
+  padding: 6px;
 }
-.sql-object-tree summary > span {
+.sql-sidebar .schema-tree-row {
+  gap: 5px;
+  min-height: 28px;
+}
+.sql-sidebar .schema-tree-name {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  flex: 1;
 }
-.sql-object-tree summary > button {
-  color: var(--primary);
-  padding: 2px;
+.sql-sidebar .schema-tree-row:not([data-kind="column"]) .schema-tree-type,
+.sql-sidebar .schema-tree-null {
+  display: none;
 }
-.sql-object-tree summary:hover,
-.sql-tree-column:hover {
-  background: var(--muted);
+.schema-tree-row[aria-selected="true"] {
+  background: var(--accent);
 }
-.sql-tree-column {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  width: 100%;
-  padding: 6px 12px 6px 21px;
-  font-family: var(--font-mono);
-  font-size: 10px;
-  text-align: left;
-  overflow: hidden;
-}
-.sql-tree-column small {
-  color: var(--muted-foreground);
-  margin-left: auto;
-  max-width: 80px;
-  text-overflow: ellipsis;
-  overflow: hidden;
+.sql-schema-selection {
+  display: grid;
+  gap: 6px;
+  padding: 8px;
+  border-top: 1px solid var(--border);
+  font-size: 11px;
+  overflow-wrap: anywhere;
 }
 .sql-history {
   max-height: 500px;
@@ -622,8 +623,8 @@
     border-right: 0;
     border-bottom: 1px solid var(--border);
   }
-  .sql-sidebar .sql-object-tree {
-    max-height: 180px;
+  .sql-sidebar .schema-browser-scroll {
+    max-height: 230px;
   }
   .sql-connection-form fieldset {
     display: grid;

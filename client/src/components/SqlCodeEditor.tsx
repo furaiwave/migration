@@ -3,6 +3,7 @@ import {
   useEffect,
   useImperativeHandle,
   useLayoutEffect,
+  useMemo,
   useRef,
 } from "react";
 import { basicSetup } from "codemirror";
@@ -15,21 +16,23 @@ import {
   PostgreSQL,
   MySQL,
   MSSQL,
+  SQLite,
   type SQLNamespace,
 } from "@codemirror/lang-sql";
-import type { EditorEngine } from "@/api/sql-editor.types";
-import type { NativeSchema } from "@/api/api.types";
+import type { SqlDialect } from "@/api/sql-editor.types";
+import { objectPath, type StructureReport } from "@/lib/schemaTree";
 
 export interface SqlCodeHandle {
   getSql(): string;
   focus(): void;
+  insert(text: string): void;
 }
 interface Props {
   tabId: string;
   code: string;
   tabIds: string;
-  engine: EditorEngine;
-  schema: NativeSchema | null;
+  engine: SqlDialect;
+  schema: StructureReport | null;
   onChange(id: string, sql: string): void;
   onRun(sql: string): void;
 }
@@ -43,31 +46,44 @@ const highlighting = HighlightStyle.define([
   { tag: tags.comment, color: "var(--muted-foreground)", fontStyle: "italic" },
   { tag: tags.operator, color: "var(--foreground)" },
 ]);
-function language(engine: EditorEngine, report: NativeSchema | null) {
-  const names: Record<string, SQLNamespace> = Object.create(null) as Record<
-    string,
-    SQLNamespace
-  >;
-  for (const object of report?.objects ?? [])
-    names[object.schema] ??= Object.create(null) as SQLNamespace;
-  for (const object of report?.objects ?? []) {
-    const namespace = (names[object.schema] ??= Object.create(null)) as Record<
-      string,
-      SQLNamespace
-    >;
-    namespace[object.name] = object.columns.map((column) => column.name);
-    names[object.name] ??= object.columns.map((column) => column.name);
+function language(engine: SqlDialect, report: StructureReport | null) {
+  type Namespace = Record<string, SQLNamespace>;
+  const branch = () => Object.create(null) as Namespace;
+  const names = branch();
+  // CodeMirror treats unescaped dots in schema keys as namespace separators.
+  const schemaKey = (name: string) => name.replaceAll(".", "\\.");
+  const branches = (parts: readonly string[]) => {
+    let node = names;
+    for (const name of parts)
+      node = (node[schemaKey(name)] ??= branch()) as Namespace;
+    return node;
+  };
+  const objects = report?.objects ?? [];
+  // Build schema branches first so a same-named table cannot shadow one.
+  for (const object of objects) branches(objectPath(object).slice(0, -1));
+  for (const object of objects) {
+    const namespace = branches(objectPath(object).slice(0, -1));
+    const columns = object.columns.map((column) => column.name);
+    namespace[schemaKey(object.name)] ??= columns;
+    names[schemaKey(object.name)] ??= columns;
   }
+  const dialects = {
+    postgres: PostgreSQL,
+    mysql: MySQL,
+    mssql: MSSQL,
+    sqlite: SQLite,
+  };
   return sql({
-    dialect:
-      engine === "mysql" ? MySQL : engine === "mssql" ? MSSQL : PostgreSQL,
+    dialect: dialects[engine],
     schema: names,
     defaultSchema:
       engine === "postgres"
         ? "public"
         : engine === "mssql"
           ? "dbo"
-          : report?.database,
+          : engine === "sqlite"
+            ? "main"
+            : report?.database,
     upperCaseKeywords: true,
   });
 }
@@ -75,13 +91,17 @@ export const SqlCodeEditor = forwardRef<SqlCodeHandle, Props>(
   function SqlCodeEditor(props, ref) {
     const host = useRef<HTMLDivElement>(null);
     const view = useRef<EditorView | null>(null);
-    const latest = useRef(props);
+    const sqlLanguage = useMemo(
+      () => language(props.engine, props.schema),
+      [props.engine, props.schema],
+    );
+    const latest = useRef({ ...props, sqlLanguage });
     const current = useRef(props.tabId);
     const createState = useRef<((text: string) => EditorState) | null>(null);
     const cache = useRef(new Map<string, EditorState>());
     const compartment = useRef(new Compartment());
     useLayoutEffect(() => {
-      latest.current = props;
+      latest.current = { ...props, sqlLanguage };
     });
     useImperativeHandle(
       ref,
@@ -95,6 +115,12 @@ export const SqlCodeEditor = forwardRef<SqlCodeHandle, Props>(
             : state.sliceDoc(selected.from, selected.to);
         },
         focus: () => view.current?.focus(),
+        insert: (text) => {
+          const editor = view.current;
+          if (!editor) return;
+          editor.dispatch(editor.state.replaceSelection(text));
+          editor.focus();
+        },
       }),
       [],
     );
@@ -105,9 +131,7 @@ export const SqlCodeEditor = forwardRef<SqlCodeHandle, Props>(
           doc: text,
           extensions: [
             basicSetup,
-            compartment.current.of(
-              language(latest.current.engine, latest.current.schema),
-            ),
+            compartment.current.of(latest.current.sqlLanguage),
             syntaxHighlighting(highlighting),
             EditorView.contentAttributes.of({
               "aria-label": "SQL editor",
@@ -175,11 +199,9 @@ export const SqlCodeEditor = forwardRef<SqlCodeHandle, Props>(
     }, [props.tabId, props.code, props.tabIds, props.engine, props.schema]);
     useEffect(() => {
       view.current?.dispatch({
-        effects: compartment.current.reconfigure(
-          language(props.engine, props.schema),
-        ),
+        effects: compartment.current.reconfigure(sqlLanguage),
       });
-    }, [props.engine, props.schema, props.tabId]);
+    }, [sqlLanguage, props.tabId]);
     return <div ref={host} className="sql-code-editor" />;
   },
 );

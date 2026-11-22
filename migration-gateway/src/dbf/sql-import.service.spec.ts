@@ -95,7 +95,7 @@ function setup(t = table()) {
   const db: SqlAdapter = {
     query: jest.fn((sql, params = []) => {
       statements.push({ sql, values: params.map((p) => p.value) });
-      if (sql.startsWith('SELECT COUNT'))
+      if (sql.includes('COUNT(*)') || sql.includes('COUNT_BIG(*)'))
         return Promise.resolve([{ n: t.rowCount }]);
       if (sql.includes('AS version'))
         return Promise.resolve([{ version: 'test-server' }]);
@@ -281,7 +281,9 @@ describe('native SQL imports', () => {
     const { service, db } = setup();
     const original = db.query;
     db.query = jest.fn(async (sql, params) =>
-      sql.startsWith('SELECT COUNT') ? [{ n: 0 }] : original(sql, params),
+      sql.includes('COUNT(*)') || sql.includes('COUNT_BIG(*)')
+        ? [{ n: 0 }]
+        : original(sql, params),
     );
     expect(
       (

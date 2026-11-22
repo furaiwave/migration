@@ -1,15 +1,6 @@
-import {
-  memo,
-  useMemo,
-  useCallback,
-  useDeferredValue,
-  useEffect,
-  useRef,
-  useState,
-} from "react";
+import { useMemo, useCallback, useEffect, useRef, useState } from "react";
 import {
   Check,
-  ChevronRight,
   Clock3,
   Database,
   FileCode2,
@@ -22,6 +13,7 @@ import {
   Square,
   Table2,
   Unplug,
+  Upload,
   X,
 } from "lucide-react";
 import { apiRequest } from "@/client/client";
@@ -30,6 +22,8 @@ import type {
   EditorConnection,
   EditorEngine,
   QueryReport,
+  SqlExplorerSource,
+  SqlExplorerState,
 } from "@/api/sql-editor.types";
 import { translate, useLanguage } from "@/i18n";
 import { getNativeTarget } from "@/lib/nativeTarget";
@@ -39,10 +33,20 @@ import {
   editorId,
   isEditorEngine,
   loadConnections,
+  quoteIdentifier,
   saveConnections,
-  tableQuery,
+  selectFrom,
 } from "@/lib/sqlEditor";
 import { isBinarySqlDump } from "@/lib/sqlDump";
+import { LocalDumpSession } from "@/lib/sqlDumpQuery";
+import {
+  objectPath,
+  structureFromDump,
+  type SchemaTreeNode,
+  type StructureObject,
+} from "@/lib/schemaTree";
+import type { DumpFormat, SqlDumpLoader } from "@/hooks/useSqlDump";
+import { DatabaseSchemaTree } from "./DatabaseSchemaTree";
 import { SqlCodeEditor, type SqlCodeHandle } from "./SqlCodeEditor";
 import { SqlResultGrid } from "./SqlResultGrid";
 import { Button } from "./ui/button";
@@ -55,7 +59,7 @@ type QueryTab = {
   sql: string;
   report?: QueryReport;
   connection?: string;
-  stopped?: boolean;
+  stopped?: SqlExplorerSource;
 };
 type HistoryItem = {
   id: string;
@@ -94,58 +98,20 @@ function makeTab(
 ): QueryTab {
   return { id: editorId(), number, sql, name };
 }
-const SqlTableTree = memo(function SqlTableTree({
-  objects,
-  busy,
-  onBrowse,
-}: {
-  objects: NativeSchema["objects"];
-  busy: boolean;
-  onBrowse(object: NativeSchema["objects"][number]): void;
-}) {
-  useLanguage();
-  return (
-    <>
-      {objects.map((object) => (
-        <details key={JSON.stringify([object.schema, object.name])}>
-          <summary>
-            <Table2 size={13} />
-            <span title={object.schema + "." + object.name}>
-              {object.schema && object.schema + "."}
-              {object.name}
-            </span>
-            <button
-              disabled={busy}
-              aria-label={translate("Browse table {0}", [object.name])}
-              onClick={(e) => {
-                e.preventDefault();
-                onBrowse(object);
-              }}
-            >
-              <Play size={12} />
-            </button>
-          </summary>
-          {object.columns.map((column) => (
-            <button
-              key={column.ordinal}
-              className="sql-tree-column"
-              title={column.dataType}
-              onClick={() =>
-                navigator.clipboard?.writeText(column.name).catch(() => {})
-              }
-            >
-              <ChevronRight size={11} />
-              {column.name}
-              <small>{column.dataType}</small>
-            </button>
-          ))}
-        </details>
-      ))}
-    </>
-  );
-});
+interface SqlWorkspaceProps {
+  dump: SqlDumpLoader;
+  explorer: SqlExplorerState;
+  onExplorerChange(explorer: SqlExplorerState): void;
+}
 
-export default function SqlWorkspace() {
+export default function SqlWorkspace({
+  dump,
+  explorer,
+  onExplorerChange,
+}: SqlWorkspaceProps) {
+  const { source, panel: side } = explorer;
+  const setSide = (panel: SqlExplorerState["panel"]) =>
+    onExplorerChange({ source, panel });
   useLanguage();
   const [form, setForm] = useState(initialConnection);
   const [connected, setConnected] = useState<EditorConnection | null>(null);
@@ -154,26 +120,30 @@ export default function SqlWorkspace() {
   const [profiles, setProfiles] = useState(loadConnections);
   const [connecting, setConnecting] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
+  const [importing, setImporting] = useState(false);
   const [error, setError] = useState("");
   const [tabs, setTabs] = useState<QueryTab[]>(() => [makeTab(1)]);
   const [active, setActive] = useState(() => tabs[0].id);
   const [resultIndex, setResultIndex] = useState(0);
   const [limit, setLimit] = useState(1000);
-  const [search, setSearch] = useState("");
-  const deferred = useDeferredValue(search);
-  const [side, setSide] = useState<"schema" | "history">("schema");
   const [history, setHistory] = useState<HistoryItem[]>([]);
   const editor = useRef<SqlCodeHandle>(null);
   const file = useRef<HTMLInputElement>(null);
+  const dumpFile = useRef<HTMLInputElement>(null);
   const sequence = useRef(1);
+  const localDump = useRef<LocalDumpSession | null>(null);
   const run = useRef<{
     id: string;
     tab: string;
     controller: AbortController;
+    local: LocalDumpSession | null;
   } | null>(null);
   const metadata = useRef<AbortController | null>(null);
   const current = tabs.find((tab) => tab.id === active) ?? tabs[0];
   const live = tabs.find((tab) => tab.id === busy);
+  const dumpDialect = dump.schema?.dialect;
+  const canRunDump = !!dump.file && !!dumpDialect;
+  const canRun = source === "dump" ? canRunDump : !!connected;
   useEffect(
     () => () => {
       const pending = run.current;
@@ -184,6 +154,13 @@ export default function SqlWorkspace() {
     },
     [],
   );
+  useEffect(() => () => {
+    const session = localDump.current;
+    if (!session || session.file !== dump.file || session.dialect !== dumpDialect) return;
+    if (run.current?.local === session) run.current.controller.abort();
+    session.close();
+    localDump.current = null;
+  }, [dump.file, dumpDialect]);
   const stop = () => {
     run.current?.controller.abort();
   };
@@ -208,6 +185,7 @@ export default function SqlWorkspace() {
     metadata.current = controller;
     const connection = { ...form };
     setConnecting(true);
+    if (!catalog) setSide("schema");
     setError("");
     try {
       if (catalog) {
@@ -224,7 +202,6 @@ export default function SqlWorkspace() {
         if (metadata.current === controller) {
           setConnected(connection);
           setSchema(data);
-          setSide("schema");
         }
       }
     } catch (e) {
@@ -246,8 +223,10 @@ export default function SqlWorkspace() {
   const execute = useCallback(
     async (sql: string, tabId: string) => {
       if (run.current) return;
-      if (!connected) {
-        setError("Connect to a database to run SQL");
+      const connection = source === "database" ? connected : null;
+      const file = source === "dump" ? dump.file : null;
+      if (!connection && (!file || !dumpDialect)) {
+        setError(source === "database" ? "Connect to a database to run SQL" : "Load a dump to run local SQL.");
         return;
       }
       if (!sql.trim()) {
@@ -258,29 +237,48 @@ export default function SqlWorkspace() {
         setError("SQL must contain between 1 and 196608 bytes");
         return;
       }
+      if (file && sql.includes("\0")) {
+        setError("SQL may not contain a zero byte.");
+        return;
+      }
+      let local: LocalDumpSession | null = null;
+      if (file && dumpDialect) {
+        if (localDump.current?.file !== file || localDump.current.dialect !== dumpDialect) {
+          localDump.current?.close();
+          localDump.current = new LocalDumpSession(file, dumpDialect);
+        }
+        local = localDump.current;
+      }
       const operation = {
         id: editorId(),
         tab: tabId,
         controller: new AbortController(),
+        local,
       };
       run.current = operation;
       setBusy(tabId);
       setError("");
       setResultIndex(0);
-      const label =
-        connected.database + " @ " + connected.host + ":" + connected.port;
+      const label = file?.name ?? (connection ? connection.database + " @ " + connection.host + ":" + connection.port : "");
       setTabs((value) =>
         value.map((tab) =>
           tab.id === tabId
-            ? { ...tab, report: undefined, connection: label, stopped: false }
+            ? { ...tab, report: undefined, connection: label, stopped: undefined }
             : tab,
         ),
       );
       try {
-        const report = await apiRequest("POST /dbf/native/query", {
-          body: { connection: { ...connected }, sql, maxRows: limit },
-          signal: operation.controller.signal,
-        });
+        const signal = operation.controller.signal;
+        let report: QueryReport;
+        if (local) {
+          setImporting(!local.ready);
+          report = await local.execute(sql, limit, signal, () => setImporting(false));
+        } else if (connection) {
+          report = await apiRequest("POST /dbf/native/query", {
+            body: { connection, sql, maxRows: limit },
+            signal,
+          });
+        } else return;
         if (run.current !== operation || operation.controller.signal.aborted)
           return;
         setTabs((value) =>
@@ -305,7 +303,7 @@ export default function SqlWorkspace() {
         if (operation.controller.signal.aborted)
           setTabs((value) =>
             value.map((tab) =>
-              tab.id === tabId ? { ...tab, stopped: true } : tab,
+              tab.id === tabId ? { ...tab, stopped: source } : tab,
             ),
           );
         else setError(errorMessage(e));
@@ -313,10 +311,11 @@ export default function SqlWorkspace() {
         if (run.current === operation) {
           run.current = null;
           setBusy(null);
+          setImporting(false);
         }
       }
     },
-    [connected, limit],
+    [connected, dump.file, dumpDialect, limit, source],
   );
   const onRun = (sql: string) => {
     void execute(sql, current.id);
@@ -338,17 +337,6 @@ export default function SqlWorkspace() {
       setResultIndex(0);
     }
   };
-  const browse = useCallback(
-    (object: NativeSchema["objects"][number]) => {
-      if (!connected || run.current) return;
-      const tab = newTab(
-        tableQuery(connected.engine, object.schema, object.name, limit),
-        object.name,
-      );
-      void execute(tab.sql, tab.id);
-    },
-    [connected, limit, execute, newTab],
-  );
   const saveProfile = () => {
     const { password: omitted, ...connection } = form;
     void omitted;
@@ -383,15 +371,83 @@ export default function SqlWorkspace() {
       setError("Use a UTF-8 SQL file up to 2 MB.");
     }
   };
-  const objects = useMemo(
-    () =>
-      schema?.objects.filter((object) =>
-        (object.schema + "." + object.name)
-          .toLowerCase()
-          .includes(deferred.toLowerCase()),
-      ) ?? [],
-    [schema, deferred],
+  const dumpStructure = useMemo(
+    () => dump.schema && structureFromDump(dump.schema, dump.fileName),
+    [dump.schema, dump.fileName],
   );
+  const report = source === "dump" ? dumpStructure : schema;
+  const engine =
+    source === "dump"
+      ? (dumpDialect === "mysql" ? "postgres" : dumpDialect ?? form.engine)
+      : (connected?.engine ?? form.engine);
+  const browse = useCallback(
+    (object: StructureObject) => {
+      if (!canRun || run.current) return;
+      const path = objectPath(object);
+      const tab = newTab(selectFrom(engine, path, limit), path.join("."));
+      void execute(tab.sql, tab.id);
+    },
+    [canRun, engine, execute, limit, newTab],
+  );
+  const renderTreeSelection = useCallback(
+    (node: SchemaTreeNode) => {
+      const object = node.object;
+      if (!object) return null;
+      const path = objectPath(object);
+      const qualified = path
+        .map((name) => quoteIdentifier(name, engine))
+        .join(".");
+      const column = node.kind === "column";
+      return (
+        <div className="sql-schema-selection">
+          <code title={qualified}>
+            {column ? quoteIdentifier(node.name, engine) : qualified}
+          </code>
+          <div>
+            {column ? (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() =>
+                  editor.current?.insert(quoteIdentifier(node.name, engine))
+                }
+              >
+                {translate("Insert column name")}
+              </Button>
+            ) : (
+              <>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    newTab(selectFrom(engine, path, limit), path.join("."))
+                  }
+                >
+                  {translate("Open query")}
+                </Button>
+                {canRun && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={busy !== null || connecting}
+                    aria-label={translate("Browse table {0}", [object.name])}
+                    onClick={() => browse(object)}
+                  >
+                    <Play /> {translate("Browse rows")}
+                  </Button>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+      );
+    },
+    [browse, busy, canRun, connecting, engine, limit, newTab],
+  );
+  const chooseSource = (value: SqlExplorerSource) => {
+    onExplorerChange({ source: value, panel: "schema" });
+    setError("");
+  };
   const result = current.report?.sets[resultIndex];
   const tabTitle = (tab: QueryTab) =>
     tab.name ?? translate("Query {0}", [tab.number]);
@@ -406,19 +462,29 @@ export default function SqlWorkspace() {
           <div>
             <h2>{translate("SQL editor")}</h2>
             <p className="workspace-description">
-              {connected
-                ? connected.database + " @ " + connected.host
-                : translate("Write SQL, explore tables, inspect results.")}
+              {source === "dump" && dump.fileName
+                ? dump.fileName
+                : connected
+                  ? connected.database + " @ " + connected.host
+                  : translate("Write SQL, explore tables, inspect results.")}
             </p>
           </div>
         </div>
         <span className="sql-connection-status workspace-status">
-          {connected ? (
+          {source === "dump" ? (
+            <FileCode2 size={13} />
+          ) : connected ? (
             <Check size={13} />
           ) : (
             <span className="workspace-status-dot" />
           )}
-          {translate(connected ? "Connected" : "Not connected")}
+          {translate(
+            source === "dump"
+              ? "SQL dump"
+              : connected
+                ? "Connected"
+                : "Not connected",
+          )}
         </span>
       </header>
       {error && (
@@ -428,7 +494,33 @@ export default function SqlWorkspace() {
       )}
       <div className="sql-workspace-layout">
         <aside className="sql-sidebar">
-          <details className="sql-connection-form" open={!connected}>
+          <div
+            className="sql-source-tabs"
+            role="group"
+            aria-label={translate("Source data")}
+          >
+            <Button
+              size="sm"
+              variant={source === "database" ? "secondary" : "ghost"}
+              aria-pressed={source === "database"}
+              onClick={() => chooseSource("database")}
+            >
+              <Database /> {translate("Database")}
+            </Button>
+            <Button
+              size="sm"
+              variant={source === "dump" ? "secondary" : "ghost"}
+              aria-pressed={source === "dump"}
+              onClick={() => chooseSource("dump")}
+            >
+              <FileCode2 /> {translate("SQL dump")}
+            </Button>
+          </div>
+          <details
+            className="sql-connection-form"
+            open={!connected}
+            hidden={source !== "database"}
+          >
             <summary>
               <Database size={14} />
               {translate("Connection")}
@@ -593,13 +685,68 @@ export default function SqlWorkspace() {
               )}
             </form>
           </details>
+          {source === "dump" && (
+            <div className="sql-dump-controls" aria-busy={dump.busy}>
+              <label>
+                {translate("Format")}
+                <select
+                  value={dump.format}
+                  disabled={dump.busy}
+                  onChange={(event) =>
+                    dump.chooseFormat(event.target.value as DumpFormat)
+                  }
+                >
+                  <option value="auto">{translate("Automatic")}</option>
+                  <option value="postgres">PostgreSQL</option>
+                  <option value="mysql">MySQL / MariaDB</option>
+                  <option value="sqlite">SQLite</option>
+                </select>
+              </label>
+              <input
+                type="file"
+                ref={dumpFile}
+                accept=".sql,.txt,text/plain,application/sql"
+                className="hidden"
+                aria-label={translate("Upload SQL dump")}
+                disabled={dump.busy}
+                onChange={(event) => {
+                  dump.load(event.target.files?.[0]);
+                  event.target.value = "";
+                  setSide("schema");
+                }}
+              />
+              <div>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={dump.busy}
+                  onClick={() => dumpFile.current?.click()}
+                >
+                  <Upload /> {translate("Upload SQL dump")}
+                </Button>
+                {dump.fileName && (
+                  <Button variant="ghost" size="sm" onClick={dump.clear}>
+                    {translate(dump.busy ? "Cancel" : "Clear")}
+                  </Button>
+                )}
+              </div>
+              {dump.busy && (
+                <p role="status">{translate("Reading SQL dump\u2026")}</p>
+              )}
+              {dump.error && (
+                <p role="alert" className="text-destructive">
+                  {translate(dump.error)}
+                </p>
+              )}
+            </div>
+          )}
           <div className="sql-schema-heading">
             <div role="group" aria-label={translate("Explorer")}>
               <button
                 className={side === "schema" ? "is-active" : ""}
                 onClick={() => setSide("schema")}
               >
-                {translate("Tables")}
+                {translate("Schema")}
               </button>
               <button
                 className={side === "history" ? "is-active" : ""}
@@ -609,7 +756,7 @@ export default function SqlWorkspace() {
                 {translate("History")}
               </button>
             </div>
-            {connected && (
+            {source === "database" && connected && (
               <Button
                 size="icon-sm"
                 variant="ghost"
@@ -622,39 +769,27 @@ export default function SqlWorkspace() {
             )}
           </div>
           {side === "schema" ? (
-            <>
-              <input
-                className="sql-table-search"
-                type="search"
-                aria-label={translate("Filter tables")}
-                placeholder={translate("Filter tables")}
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-              />
-              <div className="sql-object-tree">
-                <SqlTableTree
-                  objects={objects}
-                  busy={running}
-                  onBrowse={browse}
+            <div className="sql-object-tree">
+              {report ? (
+                <DatabaseSchemaTree
+                  key={JSON.stringify([source, report.engine, report.database])}
+                  report={report}
+                  compact
+                  renderSelection={renderTreeSelection}
                 />
-                {!objects.length && (
-                  <p className="sql-sidebar-hint">
-                    {translate(
-                      connected
-                        ? "No matching tables."
-                        : "Connect to load database structure",
-                    )}
-                  </p>
-                )}
-              </div>
-              {schema?.truncated && (
+              ) : source === "database" ? (
+                <p className="sql-sidebar-hint">
+                  {translate("Connect to load database structure")}
+                </p>
+              ) : null}
+              {report?.truncated && (
                 <p className="sql-notice">
                   {translate(
                     "The structure is partial because of the report size limit.",
                   )}
                 </p>
               )}
-            </>
+            </div>
           ) : (
             <div className="sql-history">
               {history.map((item) => (
@@ -675,7 +810,7 @@ export default function SqlWorkspace() {
               )}
             </div>
           )}
-          {connected && (
+          {source === "database" && connected && (
             <Button
               variant="ghost"
               size="sm"
@@ -738,7 +873,7 @@ export default function SqlWorkspace() {
           </div>
           <div className="sql-query-toolbar">
             <Button
-              disabled={!connected || running || connecting}
+              disabled={!canRun || running || connecting}
               onClick={() => onRun(editor.current?.getSql() ?? current.sql)}
             >
               <Play />
@@ -815,16 +950,20 @@ export default function SqlWorkspace() {
               tabId={current.id}
               code={current.sql}
               tabIds={tabs.map((tab) => tab.id).join("|")}
-              engine={connected?.engine ?? form.engine}
-              schema={schema}
+              engine={engine}
+              schema={report}
               onChange={updateSql}
               onRun={onRun}
             />
           </div>
           <div className="sql-editor-footnote">
-            {translate(
-              "Ctrl+Enter runs the selection or the whole script. Each run uses a new connection; submit transactions as one script.",
-            )}
+            {source === "dump"
+              ? translate(dumpDialect === "mysql"
+                  ? "Local queries on MySQL and MariaDB dumps use PostgreSQL syntax."
+                  : "Ctrl+Enter runs SQL on a temporary local copy of the dump.")
+              : translate(
+                  "Ctrl+Enter runs the selection or the whole script. Each run uses a new connection; submit transactions as one script.",
+                )}
           </div>
           <div className="sql-result-heading">
             <h3>{translate("Query results")}</h3>
@@ -836,14 +975,16 @@ export default function SqlWorkspace() {
             {running && (
               <span role="status">
                 <Loader2 size={13} className="animate-spin" />
-                {translate("Running query")} {live ? tabTitle(live) : ""}
+                {translate(importing ? "Importing dump" : "Running query")} {live ? tabTitle(live) : ""}
               </span>
             )}
           </div>
           {current.stopped && (
             <p className="sql-notice">
               {translate(
-                "Request stopped. Check the database before repeating writes.",
+                current.stopped === "dump"
+                  ? "Local query stopped. The dump will reload on the next run."
+                  : "Request stopped. Check the database before repeating writes.",
               )}
             </p>
           )}
@@ -885,6 +1026,7 @@ export default function SqlWorkspace() {
               result={result}
             />
           ) : (
+            (source === "database" || canRunDump) &&
             !running &&
             !current.report?.error && (
               <div className="sql-results-placeholder">

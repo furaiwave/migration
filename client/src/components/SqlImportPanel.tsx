@@ -31,9 +31,9 @@ const DEFAULTS: SqlImportOptions = {
   includeData: true,
   foreignKeys: true,
   indexes: true,
-  keepDeleted: false,
-  emptyStringsAsNull: true,
-  orphansAsNull: true,
+  keepDeleted: true,
+  emptyStringsAsNull: false,
+  orphansAsNull: false,
 };
 const statusReaders = {
   postgres: (jobId: string) => fetchSqlImport('postgres', jobId),

@@ -2,6 +2,7 @@ import type {
   EditorConnection,
   EditorEngine,
   QuerySet,
+  SqlDialect,
 } from "@/api/sql-editor.types";
 export const isEditorEngine = (engine: string): engine is EditorEngine =>
   ["postgres", "mysql", "mssql"].includes(engine);
@@ -83,7 +84,7 @@ export function saveConnections(profiles: ConnectionProfile[]): void {
     /* Keep in memory. */
   }
 }
-export function quoteIdentifier(value: string, engine: EditorEngine): string {
+export function quoteIdentifier(value: string, engine: SqlDialect): string {
   if (engine === "mysql")
     return (
       String.fromCharCode(96) +
@@ -102,11 +103,15 @@ export function tableQuery(
   table: string,
   limit: number,
 ): string {
+  return selectFrom(engine, schema ? [schema, table] : [table], limit);
+}
+export function selectFrom(
+  engine: SqlDialect,
+  path: readonly string[],
+  limit: number,
+): string {
   const count = Math.max(1, Math.min(5000, Math.floor(limit)));
-  const name = [schema, table]
-    .filter(Boolean)
-    .map((part) => quoteIdentifier(part, engine))
-    .join(".");
+  const name = path.map((part) => quoteIdentifier(part, engine)).join(".");
   return engine === "mssql"
     ? "SELECT TOP (" + count + ") * FROM " + name + ";"
     : "SELECT * FROM " + name + " LIMIT " + count + ";";

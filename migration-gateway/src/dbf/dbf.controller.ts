@@ -14,7 +14,9 @@ import {
   StreamableFile,
 } from '@nestjs/common';
 import { FilesInterceptor } from '@nestjs/platform-express';
-import { memoryStorage } from 'multer';
+import { diskBytes } from '../file-bytes';
+import { MAX_MIGRATION_BYTES } from '../migration/limits';
+import { DbfUploadCleanup, dbfUploadStorage } from './dbf-upload';
 import type { Express } from 'express';
 import { DbfService, MAX_TABLES } from './dbf.service';
 import type { DbfFilePreview, ParseMultipleResult } from './dbf.service';
@@ -151,10 +153,10 @@ function toExportOptions(dto: MysqlExportDto): MysqlExportOptions {
     foreignKeys: dto.foreignKeys ?? true,
     writeMode: dto.writeMode ?? 'replace',
     syncDeletes: dto.syncDeletes ?? false,
-    keepDeleted: dto.keepDeleted ?? false,
+    keepDeleted: dto.keepDeleted ?? true,
     indexes: dto.indexes ?? true,
-    emptyStringsAsNull: dto.emptyStringsAsNull ?? true,
-    orphansAsNull: dto.orphansAsNull ?? true,
+    emptyStringsAsNull: dto.emptyStringsAsNull ?? false,
+    orphansAsNull: dto.orphansAsNull ?? false,
     overrides: normalizeOverrides(dto.overrides),
   };
 }
@@ -175,8 +177,9 @@ export class DbfController {
   @HttpCode(HttpStatus.OK)
   // Every table may bring an .fpt/.dbt memo file and a .cdx index file along.
   @UseInterceptors(
+    DbfUploadCleanup,
     FilesInterceptor('files', MAX_TABLES * 3, {
-      storage: memoryStorage(),
+      storage: dbfUploadStorage(),
       // Browsers send UTF-8 names; interpreting them as latin1 corrupts non-ASCII filenames.
       defParamCharset: 'utf8',
       fileFilter: (_req, file, cb) => {
@@ -190,7 +193,12 @@ export class DbfController {
           ok,
         );
       },
-      limits: { fileSize: 100 * 1024 * 1024 },
+      limits: {
+        fileSize: MAX_MIGRATION_BYTES + 1,
+        fields: 1,
+        fieldSize: 1024,
+        parts: MAX_TABLES * 3 + 2,
+      },
     }),
   )
   parseMultiple(
@@ -202,7 +210,7 @@ export class DbfController {
     return this.dbfService.parseMultipleFiles(
       files.map((f) => ({
         originalName: f.originalname,
-        buffer: f.buffer,
+        buffer: diskBytes(f.path),
         size: f.size,
       })),
       dto.previewRows,
@@ -322,6 +330,8 @@ export class DbfController {
       this.activeRelationships(session),
       options,
     );
+    const release = session.retain?.();
+    if (release) stream.once('close', release);
     return new StreamableFile(stream, {
       type: 'application/sql; charset=utf-8',
       disposition: `attachment; filename="${options.database ?? 'data_export'}.sql"`,
@@ -389,6 +399,8 @@ export class DbfController {
       this.activeRelationships(session),
       options,
     );
+    const release = session.retain?.();
+    if (release) stream.once('close', release);
     return new StreamableFile(stream, {
       type: 'text/javascript; charset=utf-8',
       disposition: `attachment; filename="${options.database ?? 'data_export'}.js"`,

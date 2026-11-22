@@ -39,7 +39,7 @@ A database on the user's computer is reachable from the cloud only through a con
 - Database passwords stay in form/running-task memory and are not saved in session metadata. Caddy certificates are stored in caddy_data; caddy_config holds its working configuration.
 - Import states stay in server memory. Do not update or restart the application during a transfer. After an interrupted import, inspect the destination before retrying: MySQL/MongoDB may contain partial changes. A new instance does not resume the task automatically.
 - Run one application replica. Multiple processes do not synchronize jobs or session changes.
-- Caddy limits each upload HTTP request to 128 MB including multipart overhead; a single file is limited to 100 MB. Split larger datasets into multiple sessions. Decoded tables may require more memory than their source files.
+- A table-file session accepts up to 1 TB (1,000,000,000,000 bytes) of DBF, memo and CDX files combined. Caddy allows an extra 1 MiB of multipart headers on that upload route and keeps the 128 MB limit elsewhere. Uploads stream into the sessions volume. Leave enough disk space for the source files and any concurrent sessions. Incomplete uploads are cleaned up and the gateway rejects an upload after two minutes without data.
 - The activity console keeps the last 2000 browser events and exports .log files. It is not a centralized audit log. Server logs are available through docker compose logs and rotate across three 10 MB files.
 
 To update, wait for imports to finish, then run docker compose build and docker compose up -d. Sessions are preserved. Do not use docker compose down -v when you want to retain data: -v deletes volumes.

@@ -5,7 +5,7 @@ Open **SQL editor** from the navigation bar to work with PostgreSQL, MySQL/Maria
 ## Workflow
 
 1. Enter connection settings, optionally load the database list, and click **Connect**. Expand **Connection** to change settings or save a profile. Profiles contain endpoint, database, user and TLS settings; passwords remain in memory.
-2. Write SQL, open a UTF-8 .sql file, or use the play button beside a table to open its bounded SELECT in a new tab.
+2. Write SQL, open a UTF-8 .sql file, or select a table in the tree and click **Browse rows** to run a bounded SELECT in a new tab.
 3. **Ctrl+Enter** executes selected text, or the entire script when nothing is selected. SQL completion includes accessible schemas, tables and columns. Use the editor's standard find, undo and redo shortcuts.
 4. Inspect result sets, sort columns, filter the retained rows, double-click a cell for its full retained value, or export CSV/JSON. Values are strings or null, preserving large integers and decimal precision. JSON exports use separate columns and rows arrays, retaining duplicate column names.
 5. **Stop** aborts the HTTP request and terminates its native worker. It does not undo already committed SQL; inspect the database before repeating writes.
@@ -13,6 +13,22 @@ Open **SQL editor** from the navigation bar to work with PostgreSQL, MySQL/Maria
 INSERT, UPDATE, DELETE and DDL execute with the connected user's permissions. The result grid is read-only; modify data by submitting SQL. DDL changes appear in the tree after **Refresh structure**.
 
 Each run opens a dedicated connection. Submit BEGIN/COMMIT and related statements as one script; transactions, connection-local settings and temporary tables do not carry across executions. Closing a connection rolls back an uncommitted transaction. Query buffers and history remain in memory; use **Save SQL file** for a durable script.
+
+## Schema tree
+
+Use **Database** in the explorer to see schemas, tables, views and columns from the current connection. Expand a schema and select a table to open a SELECT draft or browse a bounded set of rows. Select a column to insert its quoted name. You can search for schemas, tables, column names and types, or navigate the tree with the arrow keys.
+
+## Run SQL on a dump
+
+Choose **SQL dump** in the explorer and open a plain-text UTF-8 dump with table definitions and data, up to 50 MB. **Open in SQL editor** on the SQL dump page uses the file already loaded there. The schema tree and SQL completion are available as soon as the app reads the schema.
+
+Click **Browse rows** on a table or use **Run SQL** or **Ctrl+Enter** in the editor. The first run imports the file into a temporary database in a background worker. The file and results stay in the application. Subsequent queries share the temporary database, including changes from SQL executed in that session. **Stop**, clearing or replacing the dump, and reloading the app discard the temporary session. Running again after **Stop** restores the original data from the file.
+
+- PostgreSQL plain dumps can use `COPY FROM stdin` or `INSERT`. Export a single database with `pg_dump --format=plain --no-owner --no-privileges`. The local engine uses its own roles and built-in extensions.
+- SQLite `.dump` scripts run with SQLite syntax.
+- MySQL and MariaDB table exports use `CREATE TABLE` and literal `INSERT INTO ... VALUES` with values for every column. Export binary columns with `--hex-blob`. The app imports table data into PostgreSQL, so local queries use PostgreSQL syntax. Temporal values and JSON are imported as text to preserve their stored representation. Export tables and data when the source contains procedures, triggers, views or generated columns.
+
+Choose **Database** to run queries against a connected database.
 
 ## Responsiveness and limits
 

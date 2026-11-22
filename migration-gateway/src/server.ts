@@ -32,6 +32,7 @@ const CONTENT_TYPES: Readonly<Record<string, string>> = {
   '.png': 'image/png',
   '.ico': 'image/x-icon',
   '.json': 'application/json; charset=utf-8',
+  '.wasm': 'application/wasm',
   '.woff2': 'font/woff2',
   '.woff': 'font/woff',
   '.txt': 'text/plain; charset=utf-8',
@@ -96,6 +97,28 @@ export async function startServer(options: ServerOptions) {
   });
   app.enableCors({ origin: [...origins] });
 
+  // A terabyte can take hours to transfer. Limit idle time for uploads and
+  // keep the usual request-body deadline for all other routes.
+  app.use((req: Request, _res: Response, next: NextFunction) => {
+    const largeUpload =
+      req.method === 'POST' && req.path === '/dbf/parse-multiple';
+    const timedOut = () => {
+      if (!req.complete) req.destroy();
+    };
+    const timer = largeUpload
+      ? undefined
+      : setTimeout(timedOut, 300_000).unref();
+    if (largeUpload) req.setTimeout(120_000, timedOut);
+    req.once('close', () => {
+      clearTimeout(timer);
+      if (largeUpload) {
+        req.removeListener('timeout', timedOut);
+        req.setTimeout(0);
+      }
+    });
+    next();
+  });
+
   if (options.client) app.use(serveClient(options.client));
 
   // SQL scripts have a separate, bounded request budget. Other routes keep their default limit.
@@ -106,6 +129,7 @@ export async function startServer(options: ServerOptions) {
       sqlBodyParser(req, res, next),
   );
 
+  app.getHttpServer().requestTimeout = 0;
   await app.listen(options.port, options.host);
   return app;
 }

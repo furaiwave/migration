@@ -3,13 +3,16 @@ import {
   NotFoundException,
   Logger,
   BadRequestException,
+  ConflictException,
+  HttpException,
   type OnModuleInit,
 } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import * as fs from 'fs';
-import * as os from 'os';
 import * as path from 'path';
 import { parseTable } from './dbf-parse';
+import { SESSION_ROOT, UPLOAD_ROOT, sweepAbandonedUploads } from './dbf-upload';
+import { diskBytes, type ByteSource, type DiskBytes } from '../file-bytes';
 import type { MemoFormat } from '../memo';
 import type {
   DbfSession,
@@ -32,9 +35,6 @@ import {
 
 // Sessions live on disk so a backend restart (nest start --watch restarts on every save) loses nothing.
 // Memory only holds the ones in use; the disk copy is the source of truth until it expires.
-const SESSION_ROOT =
-  process.env.DBF_SESSION_DIR ??
-  path.join(os.tmpdir(), 'dbf-inspector-sessions');
 const MEMORY_IDLE_MS = 30 * 60 * 1000;
 const DISK_IDLE_MS = 24 * 60 * 60 * 1000;
 const TOUCH_EVERY_MS = 60 * 1000;
@@ -145,11 +145,13 @@ export class DbfSessionService implements OnModuleInit {
 
   private readonly store = new Map<SessionId, DbfSession>();
   private readonly lastUsed = new Map<SessionId, number>();
+  private readonly active = new Map<SessionId, number>();
   /** Layout of each session's files on disk, written once at upload. */
   private readonly layouts = new Map<SessionId, readonly StoredFile[]>();
 
   onModuleInit(): void {
     this.sweepDisk();
+    sweepAbandonedUploads(Date.now() - DISK_IDLE_MS);
   }
 
   createSession(
@@ -161,17 +163,23 @@ export class DbfSessionService implements OnModuleInit {
     const id: SessionId = toSessionId(randomUUID());
     const session: DbfSession = {
       id,
+      retain: () => this.retainSession(id),
       createdAt: new Date(),
       files,
-      sources,
+      sources: this.writeFiles(id, sources),
       manualRels: [],
       disabledRels: new Set(),
       encodings: new Map(),
       previewRows,
     };
+    try {
+      this.writeMeta(session);
+    } catch (error) {
+      this.deleteSession(id);
+      throw error;
+    }
     this.store.set(id, session);
     this.lastUsed.set(id, Date.now());
-    this.writeFiles(session);
     this.logger.log(`Session created: ${id} | files: ${files.size}`);
     return session;
   }
@@ -282,7 +290,23 @@ export class DbfSessionService implements OnModuleInit {
     return this.save({ ...session, files, encodings });
   }
 
+  /** Prevent uploads cleanup or session deletion while an import is reading its files. */
+  retainSession(id: SessionId): () => void {
+    this.active.set(id, (this.active.get(id) ?? 0) + 1);
+    return () => {
+      const active = this.active.get(id) ?? 0;
+      if (active <= 1) this.active.delete(id);
+      else this.active.set(id, active - 1);
+      this.lastUsed.set(id, Date.now());
+      this.touch(id);
+    };
+  }
+
   deleteSession(id: SessionId): void {
+    if (this.active.has(id))
+      throw new ConflictException(
+        'Wait for the import to finish before deleting the session',
+      );
     this.store.delete(id);
     this.lastUsed.delete(id);
     this.layouts.delete(id);
@@ -294,59 +318,82 @@ export class DbfSessionService implements OnModuleInit {
   // ------------------------------------------------------------ persistence
 
   private save(session: DbfSession): DbfSession {
-    this.store.set(session.id, session);
     this.writeMeta(session);
+    this.store.set(session.id, session);
     return session;
   }
 
-  /** Uploaded bytes go to disk once; later changes only rewrite session.json. */
-  private writeFiles(session: DbfSession): void {
+  /** Move staged bytes into the session without copying large uploads or retaining their buffers. */
+  private writeFiles(id: SessionId, sources: SourceFileMap): SourceFileMap {
+    const root = sessionDir(id);
+    let created = false;
     try {
-      const dir = path.join(sessionDir(session.id), 'tables');
-      fs.mkdirSync(dir, { recursive: true });
+      fs.mkdirSync(SESSION_ROOT, { recursive: true });
+      fs.mkdirSync(root, { mode: 0o700 });
+      created = true;
+      fs.mkdirSync(path.join(root, 'tables'));
+      const keep = (source: ByteSource, relative: string): DiskBytes => {
+        const file = path.join(root, relative);
+        if (Buffer.isBuffer(source))
+          fs.writeFileSync(file, source, { mode: 0o600 });
+        else if (path.dirname(source.path) === UPLOAD_ROOT)
+          fs.renameSync(source.path, file);
+        else fs.copyFileSync(source.path, file, fs.constants.COPYFILE_EXCL);
+        const stored = diskBytes(file);
+        if (stored.length !== source.length)
+          throw new Error('Stored file size changed');
+        return stored;
+      };
       const layout: StoredFile[] = [];
-      let n = 0;
-      for (const [fileName, source] of session.sources) {
-        const dbf = path.join('tables', `${n}.dbf`);
-        fs.writeFileSync(path.join(sessionDir(session.id), dbf), source.dbf);
-        let memo: StoredFile['memo'] = null;
-        if (source.memo) {
-          const memoPath = path.join('tables', `${n}.memo`);
-          fs.writeFileSync(
-            path.join(sessionDir(session.id), memoPath),
-            source.memo.buffer,
-          );
-          memo = {
-            fileName: source.memo.fileName,
-            format: source.memo.format,
-            path: memoPath,
-          };
-        }
-        let index: StoredFile['index'] = null;
-        if (source.index) {
-          const indexPath = path.join('tables', `${n}.cdx`);
-          fs.writeFileSync(
-            path.join(sessionDir(session.id), indexPath),
-            source.index.buffer,
-          );
-          index = { fileName: source.index.fileName, path: indexPath };
-        }
+      const stored = new Map<FileName, DbfSource>();
+      let number = 0;
+      for (const [fileName, source] of sources) {
+        const base = path.join('tables', String(number++));
+        const dbf = base + '.dbf';
+        const table = keep(source.dbf, dbf);
+        const memo = source.memo && {
+          fileName: source.memo.fileName,
+          format: source.memo.format,
+          path: base + '.memo',
+        };
+        const index = source.index && {
+          fileName: source.index.fileName,
+          path: base + '.cdx',
+        };
+        stored.set(fileName, {
+          dbf: table,
+          memo:
+            memo && source.memo
+              ? {
+                  fileName: memo.fileName,
+                  format: memo.format,
+                  buffer: keep(source.memo.buffer, memo.path),
+                }
+              : null,
+          index:
+            index && source.index
+              ? {
+                  fileName: index.fileName,
+                  buffer: keep(source.index.buffer, index.path),
+                }
+              : null,
+        });
         layout.push({ fileName, dbf, memo, index });
-        n++;
       }
-      this.layouts.set(session.id, layout);
-      this.writeMeta(session);
-    } catch (err) {
-      // The session still works from memory; it just will not survive a restart.
-      this.logger.warn(
-        `Could not store session ${session.id} on disk: ${err instanceof Error ? err.message : String(err)}`,
+      this.layouts.set(id, layout);
+      return stored;
+    } catch {
+      if (created) this.deleteSession(id);
+      throw new HttpException(
+        'Could not persist the uploaded files. Check disk space and permissions.',
+        507,
       );
     }
   }
 
   private writeMeta(session: DbfSession): void {
     const files = this.layouts.get(session.id);
-    if (!files) return;
+    if (!files) throw new Error('Missing persisted session layout');
     const meta: StoredSession = {
       version: 1,
       id: session.id,
@@ -362,9 +409,10 @@ export class DbfSessionService implements OnModuleInit {
       // Write-then-rename, so a crash mid-write never leaves a half-written session.json.
       fs.writeFileSync(`${target}.tmp`, JSON.stringify(meta));
       fs.renameSync(`${target}.tmp`, target);
-    } catch (err) {
-      this.logger.warn(
-        `Could not update session ${session.id} on disk: ${err instanceof Error ? err.message : String(err)}`,
+    } catch {
+      throw new HttpException(
+        'Could not persist session metadata. Check disk space and permissions.',
+        507,
       );
     }
   }
@@ -390,12 +438,12 @@ export class DbfSessionService implements OnModuleInit {
     }
 
     try {
-      const read = (relative: string): Buffer => {
+      const read = (relative: string): DiskBytes => {
         // Accept both Windows and Linux session layouts, but never leave this session.
         const root = path.resolve(sessionDir(id));
         const file = path.resolve(root, relative.replaceAll('\\', '/'));
         if (!file.startsWith(root + path.sep)) throw gone;
-        return fs.readFileSync(file);
+        return diskBytes(file);
       };
       const sources = new Map<FileName, DbfSource>();
       const files = new Map<FileName, ReturnType<typeof parseTable>>();
@@ -430,6 +478,7 @@ export class DbfSessionService implements OnModuleInit {
 
       const session: DbfSession = {
         id,
+        retain: () => this.retainSession(id),
         createdAt: new Date(meta.createdAt),
         files,
         sources,
@@ -469,7 +518,7 @@ export class DbfSessionService implements OnModuleInit {
   private evictIdle(): void {
     const cutoff = Date.now() - MEMORY_IDLE_MS;
     for (const [id, at] of this.lastUsed) {
-      if (at < cutoff) {
+      if (at < cutoff && !this.active.has(id)) {
         // Only memory is freed; the session comes back from disk on its next request.
         this.store.delete(id);
         this.lastUsed.delete(id);
@@ -488,7 +537,8 @@ export class DbfSessionService implements OnModuleInit {
     }
     const cutoff = Date.now() - DISK_IDLE_MS;
     for (const name of entries) {
-      if (!SESSION_ID.test(name)) continue;
+      if (!SESSION_ID.test(name) || this.active.has(toSessionId(name)))
+        continue;
       try {
         if (
           fs.statSync(path.join(SESSION_ROOT, name, META_FILE)).mtimeMs < cutoff

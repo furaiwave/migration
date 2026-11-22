@@ -82,11 +82,9 @@ describe('Redis and MongoDB source and destination adapters', () => {
       .mockResolvedValueOnce({ cursor: Buffer.from('1'), keys: [key, key] })
       .mockResolvedValueOnce({
         cursor: Buffer.from('0'),
-        keys: [key, Buffer.from('expired')],
+        keys: [key],
       });
-    multi.exec
-      .mockResolvedValueOnce([dump, 60000, 'hash'])
-      .mockResolvedValueOnce([null, -2, 'none']);
+    multi.exec.mockResolvedValueOnce([dump, 60000, 'hash']);
     const source = await connectors.source(redisConnection);
     const start = Date.now();
     const rows: Row[] = [];
@@ -103,6 +101,26 @@ describe('Redis and MongoDB source and destination adapters', () => {
     expect(client.scan).toHaveBeenCalledTimes(2);
     await source.close();
     expect(client.destroy).toHaveBeenCalled();
+  });
+  test('Redis reports an expired scanned key instead of silently dropping it', async () => {
+    const { client, multi } = redisMock();
+    client.scan.mockResolvedValueOnce({
+      cursor: Buffer.from('0'),
+      keys: [Buffer.from('gone')],
+    });
+    multi.exec.mockResolvedValueOnce([null, -2, 'none']);
+    const source = await connectors.source(redisConnection);
+    try {
+      const rows = source.read(
+        redisObject.source,
+        new AbortController().signal,
+      );
+      await expect(rows[Symbol.asyncIterator]().next()).rejects.toThrow(
+        'expired or disappeared',
+      );
+    } finally {
+      await source.close();
+    }
   });
   test('Redis restores native data and remaining TTL without REPLACE', async () => {
     const { client } = redisMock();
@@ -210,7 +228,7 @@ describe('Redis and MongoDB source and destination adapters', () => {
     };
     const collection = {
       find: jest.fn(() => cursor),
-      insertOne: jest.fn(async () => ({})),
+      insertOne: jest.fn(async () => ({ acknowledged: true })),
       rename: jest.fn(async () => ({})),
     };
     const db = {
@@ -259,7 +277,9 @@ describe('Redis and MongoDB source and destination adapters', () => {
     await target.check([object]);
     await target.begin([object]);
     await target.write(object, rows[0], 1);
-    expect(collection.insertOne).toHaveBeenCalledWith(document);
+    expect(collection.insertOne).toHaveBeenCalledWith(document, {
+      writeConcern: { w: 'majority' },
+    });
     expect(db.createCollection.mock.calls[0]).not.toEqual(['copy']);
     expect(target.warnings?.().join(' ')).toContain('__migration_');
     await target.commit();

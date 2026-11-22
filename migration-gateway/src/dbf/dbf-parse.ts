@@ -1,3 +1,4 @@
+import type { ByteSource } from '../file-bytes';
 import { BadRequestException } from '@nestjs/common';
 import { parseDbfBuffer } from '../addon';
 import { openMemo } from '../memo';
@@ -48,7 +49,7 @@ function readIndex(index: IndexSource, encoding: string): DbfIndexInfo {
  */
 export function parseTable(
   fileName: string,
-  dbf: Buffer,
+  dbf: ByteSource,
   memo: MemoSource | null,
   index: IndexSource | null,
   previewRows: number,

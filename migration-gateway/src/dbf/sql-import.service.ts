@@ -1,3 +1,4 @@
+import { startWithSession } from '../types/dbf-session.types';
 import {
   BadRequestException,
   Injectable,
@@ -351,62 +352,64 @@ export class SqlImportService {
     dialect: SqlDialect,
     input: SqlConnectionInput,
   ): Promise<SqlImportStatus> {
-    this.checkRunning();
-    if (options.writeMode !== 'replace' && options.writeMode !== 'append')
-      throw new BadRequestException('Only replace and append are supported');
-    const { source, plan } = this.prepare(
-      session,
-      relationships,
-      options,
-      dialect,
-    );
-    if (plan.quality.some((q) => q.effect === 'fail'))
-      throw new BadRequestException(
-        'Resolve blocking data quality issues before importing',
-      );
-    // Preflight engine-specific values before any DDL is executed.
-    if (options.includeData)
-      for (const t of source.tables.filter((t) => !t.excluded)) {
-        const columns = columnsOf(t);
-        for (const set of t.deletedName
-          ? (['live', 'deleted'] as const)
-          : (['live'] as const))
-          for (const record of t.records(set))
-            record.values.forEach((v, i) =>
-              parameterValue(v, columns[i], dialect),
-            );
-      }
-    const db = await this.connect(dialect, input);
-    if (this.stopping) {
-      await db.close().catch(() => {});
+    return startWithSession(session, async (release) => {
       this.checkRunning();
-    }
-    for (const [id, job] of this.jobs)
-      if (job.finishedAt && Date.now() - job.finishedAt > 3600000)
-        this.jobs.delete(id);
-    const job: Job = {
-      id: randomUUID(),
-      dialect,
-      database: input.database,
-      startedAt: Date.now(),
-      state: 'running',
-      cancel: false,
-      progress: {
-        phase: 'tables',
-        tableIndex: 0,
-        tableCount: plan.tables.length,
-        table: null,
-        tableRowsDone: 0,
-        tableRows: 0,
-        rowsDone: 0,
-        rowsTotal: plan.tables.reduce((n, t) => n + t.rowCount, 0),
-        foreignKeysDone: 0,
-        foreignKeysTotal: source.links.length,
-      },
-    };
-    this.jobs.set(job.id, job);
-    job.done = this.run(job, source, plan, options, db);
-    return this.status(job);
+      if (options.writeMode !== 'replace' && options.writeMode !== 'append')
+        throw new BadRequestException('Only replace and append are supported');
+      const { source, plan } = this.prepare(
+        session,
+        relationships,
+        options,
+        dialect,
+      );
+      if (plan.quality.some((q) => q.effect === 'fail'))
+        throw new BadRequestException(
+          'Resolve blocking data quality issues before importing',
+        );
+      // Preflight engine-specific values before any DDL is executed.
+      if (options.includeData)
+        for (const t of source.tables.filter((t) => !t.excluded)) {
+          const columns = columnsOf(t);
+          for (const set of t.deletedName
+            ? (['live', 'deleted'] as const)
+            : (['live'] as const))
+            for (const record of t.records(set))
+              record.values.forEach((v, i) =>
+                parameterValue(v, columns[i], dialect),
+              );
+        }
+      const db = await this.connect(dialect, input);
+      if (this.stopping) {
+        await db.close().catch(() => {});
+        this.checkRunning();
+      }
+      for (const [id, job] of this.jobs)
+        if (job.finishedAt && Date.now() - job.finishedAt > 3600000)
+          this.jobs.delete(id);
+      const job: Job = {
+        id: randomUUID(),
+        dialect,
+        database: input.database,
+        startedAt: Date.now(),
+        state: 'running',
+        cancel: false,
+        progress: {
+          phase: 'tables',
+          tableIndex: 0,
+          tableCount: plan.tables.length,
+          table: null,
+          tableRowsDone: 0,
+          tableRows: 0,
+          rowsDone: 0,
+          rowsTotal: plan.tables.reduce((n, t) => n + t.rowCount, 0),
+          foreignKeysDone: 0,
+          foreignKeysTotal: source.links.length,
+        },
+      };
+      this.jobs.set(job.id, job);
+      job.done = this.run(job, source, plan, options, db).finally(release);
+      return this.status(job);
+    });
   }
 
   getStatus(dialect: SqlDialect, id: string): SqlImportStatus {
@@ -615,7 +618,9 @@ export class SqlImportService {
       for (const t of plan.tables) {
         check();
         const rows = await db.query(
-          'SELECT COUNT(*) AS n FROM ' + table(t.table),
+          (job.dialect === 'mssql'
+            ? 'SELECT CONVERT(varchar(20), COUNT_BIG(*)) AS n FROM '
+            : 'SELECT COUNT(*) AS n FROM ') + table(t.table),
         );
         const count = Number(rows[0]?.n);
         if (

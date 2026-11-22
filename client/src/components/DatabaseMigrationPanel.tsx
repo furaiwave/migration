@@ -1,3 +1,5 @@
+import { formatMigrationSize, MAX_MIGRATION_BYTES } from '@/lib/migrationSize';
+import { getLanguage } from '@/i18n';
 import { useEffect, useState } from "react";
 import { apiRequest, ApiError } from "@/client/client";
 import type {
@@ -581,6 +583,11 @@ export function DatabaseMigrationPanel({
             </div>
           </div>
           <div className="workspace-card-body flex flex-col gap-4">
+            {plan.maxBytes !== undefined && (
+              <p className="text-xs text-muted-foreground">
+                {translate("Migration limit: {0}", [formatMigrationSize(plan.maxBytes, getLanguage())])}
+              </p>
+            )}
             {plan.sourceVersion && plan.targetVersion && (
               <p className="text-sm font-semibold" role="status">
                 {engines.find(
@@ -673,6 +680,14 @@ export function DatabaseMigrationPanel({
                     status.skipped,
                   ])}
                 </p>
+                {status.bytesRead !== undefined && (
+                  <p className="text-xs text-muted-foreground">
+                    {translate("Data read: {0} of {1}", [
+                      formatMigrationSize(status.bytesRead, getLanguage()),
+                      formatMigrationSize(plan?.maxBytes ?? MAX_MIGRATION_BYTES, getLanguage()),
+                    ])}
+                  </p>
+                )}
                 {status.error && (
                   <p className="text-xs text-destructive">{status.error}</p>
                 )}

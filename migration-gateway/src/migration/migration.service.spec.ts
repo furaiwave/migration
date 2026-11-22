@@ -1,3 +1,4 @@
+import { chargeRow, MAX_MIGRATION_BYTES } from './limits';
 /* Async protocol fakes implement driver contracts; method references are used only in Jest assertions. */
 /* eslint-disable @typescript-eslint/require-await, @typescript-eslint/unbound-method */
 import { MigrationService, validateConnection } from './migration.service';
@@ -32,7 +33,7 @@ const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
 describe('database migration orchestration', () => {
   let service: MigrationService;
   let source: Source;
-  let target: jest.Mocked<Target>;
+  let target: jest.Mocked<Target & Required<Pick<Target, 'verify'>>>;
   let connectors: jest.Mocked<MigrationConnectors>;
   let request: MigrationPlanRequest;
   beforeEach(() => {
@@ -56,10 +57,11 @@ describe('database migration orchestration', () => {
       check: jest.fn(async () => {}),
       begin: jest.fn(async () => {}),
       write: jest.fn(async () => true),
+      verify: jest.fn(async () => {}),
       commit: jest.fn(async () => {}),
       rollback: jest.fn(async () => true),
       close: jest.fn(async () => {}),
-    } as unknown as jest.Mocked<Target>;
+    } as unknown as jest.Mocked<Target & Required<Pick<Target, 'verify'>>>;
     connectors = {
       source: jest.fn(async () => source),
       target: jest.fn(async () => target),
@@ -257,15 +259,35 @@ describe('database migration orchestration', () => {
     expect(status.error).not.toMatch(/top-secret|private-record/);
     expect(target.rollback).toHaveBeenCalled();
   });
-  test('counts skipped expired Redis keys separately', async () => {
+  test('refuses to commit a migration with a skipped Redis key', async () => {
     const plan = await service.prepare(request);
     target.write.mockResolvedValueOnce(false);
     expect(await finish(service.start(plan.id).id)).toMatchObject({
-      read: 2,
-      written: 1,
+      state: 'failed',
+      read: 1,
+      written: 0,
       skipped: 1,
     });
+    expect(target.commit).not.toHaveBeenCalled();
   });
+  test('destination verification mismatch rolls back and prevents commit', async () => {
+    target.verify.mockRejectedValueOnce(
+      new MigrationError('Destination row count does not match the source.'),
+    );
+    const plan = await service.prepare(request);
+    expect(plan.maxBytes).toBe(MAX_MIGRATION_BYTES);
+    const status = await finish(service.start(plan.id).id);
+    expect(status).toMatchObject({
+      state: 'failed',
+      bytesRead: 17,
+      read: 2,
+      written: 0,
+    });
+    expect(target.verify).toHaveBeenCalledWith(plan.objects[0], 2);
+    expect(target.commit).not.toHaveBeenCalled();
+    expect(target.rollback).toHaveBeenCalled();
+  });
+
   test('reports an unconfirmed rollback instead of claiming zero writes', async () => {
     const plan = await service.prepare(request);
     target.write
@@ -317,4 +339,11 @@ describe('connection validation', () => {
       }),
     ).not.toThrow();
   });
+});
+
+test('the transfer budget accepts exactly one decimal TB and counts UTF-8 and binary bytes', () => {
+  const row = { text: '\u00e9', bytes: Buffer.from([0, 255]), nullable: null };
+  expect(chargeRow(MAX_MIGRATION_BYTES - 5, row)).toBe(1_000_000_000_000);
+  expect(() => chargeRow(MAX_MIGRATION_BYTES - 4, row)).toThrow('1 TB');
+  expect(() => chargeRow(MAX_MIGRATION_BYTES, { empty: '' })).toThrow('1 TB');
 });

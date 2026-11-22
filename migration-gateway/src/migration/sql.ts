@@ -1,4 +1,8 @@
-import { createConnection, type Connection as MysqlConnection } from 'mysql2';
+import {
+  createConnection,
+  type Connection as MysqlConnection,
+  type ResultSetHeader,
+} from 'mysql2';
 import { Client, types as pgTypes } from 'pg';
 import { serverVersion } from './versions';
 import type * as Mssql from 'mssql';
@@ -20,7 +24,12 @@ import {
 } from './model';
 
 export interface SqlConnection {
-  query(sql: string, parameters?: unknown[]): Promise<Row[]>;
+  query(
+    sql: string,
+    parameters?: unknown[],
+    longRunning?: boolean,
+  ): Promise<Row[]>;
+  insert(sql: string, parameters: unknown[]): Promise<void>;
   rows(sql: string, signal: AbortSignal): AsyncIterable<Row>;
   close(): Promise<void>;
 }
@@ -52,16 +61,26 @@ export async function connectSql(
       throw error;
     }
     return {
-      query: async (sql, parameters = []) => {
+      query: async (sql, parameters = [], longRunning = false) => {
         const [rows] = await db
           .promise()
-          .query({ sql, timeout: TIMEOUT }, parameters);
+          .query({ sql, timeout: longRunning ? 0 : TIMEOUT }, parameters);
         return Array.isArray(rows) ? (rows as Row[]) : [];
       },
+      insert: async (sql, parameters) => {
+        const [result] = await db
+          .promise()
+          .execute<ResultSetHeader>(
+            { sql, timeout: TIMEOUT },
+            parameters as (string | Buffer | boolean | null)[],
+          );
+        if (result.affectedRows !== 1 || result.warningStatus !== 0)
+          throw new MigrationError(
+            'MySQL did not insert the row without warnings.',
+          );
+      },
       rows: async function* (sql, signal) {
-        const stream = db
-          .query({ sql, timeout: TIMEOUT })
-          .stream({ highWaterMark: 32 });
+        const stream = db.query(sql).stream({ highWaterMark: 32 });
         const abort = () =>
           stream.destroy(new MigrationError('Migration cancelled'));
         signal.addEventListener('abort', abort, { once: true });
@@ -90,7 +109,6 @@ export async function connectSql(
       password: input.password,
       database: input.database,
       connectionTimeoutMillis: 10000,
-      query_timeout: TIMEOUT,
       ssl: input.encrypt
         ? { rejectUnauthorized: !input.trustServerCertificate }
         : false,
@@ -111,8 +129,21 @@ export async function connectSql(
       throw error;
     }
     return {
-      query: async (sql, parameters = []) =>
-        (await db.query<Row>(sql, parameters)).rows,
+      query: async (sql, parameters = [], longRunning = false) => {
+        const options = {
+          text: sql,
+          values: parameters,
+          query_timeout: longRunning ? 0 : TIMEOUT,
+        };
+        return (await db.query<Row>(options)).rows;
+      },
+      insert: async (sql, parameters) => {
+        const result = await db.query(sql, parameters);
+        if (result.rowCount !== 1)
+          throw new MigrationError(
+            'PostgreSQL did not confirm one inserted row.',
+          );
+      },
       rows: async function* (sql, signal) {
         await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
         try {
@@ -160,9 +191,31 @@ export async function connectSql(
     throw error;
   }
   let tx: Mssql.Transaction | undefined;
-  const request = () => (tx ? new mssql.Request(tx) : pool.request());
+  const request = (longRunning = false) => {
+    const connection = (tx ?? pool) as {
+      request(options?: { requestTimeout: number }): Mssql.Request;
+    };
+    return connection.request(longRunning ? { requestTimeout: 0 } : undefined);
+  };
+  const execute = (sql: string, parameters: unknown[], longRunning = false) => {
+    const req = request(longRunning);
+    parameters.forEach((value, i) =>
+      req.input(
+        'p' + i,
+        Buffer.isBuffer(value)
+          ? mssql.VarBinary(mssql.MAX)
+          : typeof value === 'boolean'
+            ? mssql.Bit
+            : mssql.NVarChar(mssql.MAX),
+        Buffer.isBuffer(value) || typeof value === 'boolean' || value === null
+          ? value
+          : scalarText(value),
+      ),
+    );
+    return req.query<Row>(sql);
+  };
   return {
-    query: async (sql, parameters = []) => {
+    query: async (sql, parameters = [], longRunning = false) => {
       if (sql === 'BEGIN') {
         tx = new mssql.Transaction(pool);
         await tx.begin();
@@ -178,24 +231,17 @@ export async function connectSql(
         tx = undefined;
         return [];
       }
-      const req = request();
-      parameters.forEach((value, i) =>
-        req.input(
-          'p' + i,
-          Buffer.isBuffer(value)
-            ? mssql.VarBinary(mssql.MAX)
-            : typeof value === 'boolean'
-              ? mssql.Bit
-              : mssql.NVarChar(mssql.MAX),
-          Buffer.isBuffer(value) || typeof value === 'boolean' || value === null
-            ? value
-            : scalarText(value),
-        ),
-      );
-      return (await req.query<Row>(sql)).recordset ?? [];
+      return (await execute(sql, parameters, longRunning)).recordset ?? [];
+    },
+    insert: async (sql, parameters) => {
+      const result = await execute(sql, parameters);
+      if (result.rowsAffected[0] !== 1)
+        throw new MigrationError(
+          'SQL Server did not confirm one inserted row.',
+        );
     },
     rows: async function* (sql, signal) {
-      const req = request();
+      const req = request(true);
       const stream = req.toReadableStream({ highWaterMark: 32 });
       const abort = () => {
         req.cancel();
@@ -251,7 +297,7 @@ export function columnFromMetadata(row: Row): MigrationColumn {
     kind = 'binary';
   else if (type === 'date') kind = 'date';
   else if (
-    /^(datetime.*|timestamp.*|timestamptz|smalldatetime|datetimeoffset)$/.test(
+    /^(datetime.*|timestamp.*|timestamptz|time(?: .*|tz)?|smalldatetime|datetimeoffset)$/.test(
       type,
     )
   )
@@ -360,16 +406,41 @@ export class SqlSource implements Source {
     )) {
       const normalized = Object.create(null) as Row;
       for (const column of object.columns) {
-        let value = row[column.name] ?? null;
+        if (!Object.hasOwn(row, column.name) || row[column.name] === undefined)
+          throw new MigrationError('A source row is missing a planned column.');
+        let value = row[column.name];
+        if (
+          column.kind === 'integer' &&
+          typeof value === 'number' &&
+          !Number.isSafeInteger(value)
+        )
+          throw new MigrationError(
+            'The source driver returned an integer with unsafe precision.',
+          );
+        if (column.kind === 'decimal' && typeof value === 'number')
+          throw new MigrationError(
+            'The source driver returned a decimal without exact precision.',
+          );
         if (value instanceof Date) value = value.toISOString();
         if (
           column.kind === 'json' &&
           value !== null &&
           typeof value !== 'string'
         )
-          value = JSON.stringify(value);
-        if (column.kind === 'boolean' && value !== null)
+          throw new MigrationError(
+            'The source driver did not return exact JSON text.',
+          );
+        if (column.kind === 'boolean' && value !== null) {
+          if (
+            ![true, false, 1, 0, '1', '0'].includes(
+              value as boolean | number | string,
+            )
+          )
+            throw new MigrationError(
+              'The source returned an invalid boolean representation.',
+            );
           value = value === true || value === 1 || value === '1';
+        }
         if (
           column.kind === 'text' &&
           value !== null &&
@@ -483,7 +554,7 @@ export class SqlTarget implements Target {
           ? '$' + (i + 1)
           : '@p' + i,
     );
-    await this.db.query(
+    await this.db.insert(
       'INSERT INTO ' +
         qualified(object, engine) +
         ' (' +
@@ -497,9 +568,26 @@ export class SqlTarget implements Target {
     );
     return true;
   }
+  async verify(object: PlannedObject, expectedRows: number) {
+    const engine = this.input.engine;
+    const count =
+      engine === 'mssql' ? 'CONVERT(varchar(20), COUNT_BIG(*))' : 'COUNT(*)';
+    const rows = await this.db.query(
+      'SELECT ' +
+        count +
+        ' AS migration_count FROM ' +
+        qualified(object, engine),
+      [],
+      true,
+    );
+    if (String(rows[0]?.migration_count) !== String(expectedRows))
+      throw new MigrationError(
+        'Destination row count does not match the source.',
+      );
+  }
   async commit() {
     this.commitStarted = true;
-    await this.db.query('COMMIT');
+    await this.db.query('COMMIT', [], true);
     this.committed = true;
     this.began = false;
   }

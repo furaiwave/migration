@@ -1,3 +1,4 @@
+import { startWithSession } from '../types/dbf-session.types';
 import {
   BadRequestException,
   Injectable,
@@ -75,6 +76,7 @@ export function describeMysqlError(
   err: unknown,
   connection: MysqlConnectionInput,
 ): string {
+  if (err instanceof BadRequestException) return err.message;
   const e = err && typeof err === 'object' ? (err as { code?: unknown }) : {};
   switch (e.code) {
     case 'ECONNREFUSED':
@@ -284,99 +286,101 @@ export class MysqlImportService {
     options: MysqlExportOptions,
     input: MysqlConnectionInput,
   ): Promise<MysqlImportStatus> {
-    this.checkRunning();
-    if (!options.database)
-      throw new BadRequestException('Specify the destination database name');
-
-    const { plan, chunks, expected } = this.exportService.statements(
-      session,
-      relationships,
-      options,
-    );
-    // These would make MySQL reject rows halfway through, leaving a half-loaded database behind.
-    const blocking = plan.quality.filter((q) => q.effect === 'fail');
-    if (blocking.length > 0) {
-      const list = blocking
-        .slice(0, 3)
-        .map((q) => `${q.table}.${q.column}: ${q.problem}`)
-        .join('; ');
-      throw new BadRequestException(
-        `Data issues that would cause MySQL to reject the import: ${blocking.length}. Fix them in the plan first (${list}${blocking.length > 3 ? '; …' : ''})`,
-      );
-    }
-
-    const connection = await this.connect(input);
-    if (options.writeMode !== 'replace') {
-      // Rows go into tables an earlier run made; a different shape would fail halfway through.
-      let problems: string[];
-      try {
-        problems = await schemaMismatches(
-          connection,
-          options.database,
-          expected,
-          options.writeMode === 'sync',
-        );
-      } catch (err) {
-        await connection.end().catch(() => {
-          /* closing anyway */
-        });
-        throw new BadRequestException(describeMysqlError(err, input));
-      }
-      if (problems.length > 0) {
-        await connection.end().catch(() => {
-          /* closing anyway */
-        });
-        throw new BadRequestException(
-          `Existing tables in "${options.database}" do not match the plan: ${problems.join('; ')}. ` +
-            'Adjust the plan or destination schema to match column types, character sets, collations and keys, or choose "Replace tables".',
-        );
-      }
-    }
-
-    if (this.stopping) {
-      await connection.end().catch(() => {
-        connection.destroy();
-      });
+    return startWithSession(session, async (release) => {
       this.checkRunning();
-    }
-    const tables = plan.tables.filter((t) => !t.excluded);
-    const deletedTables = tables.filter((t) => t.deletedTable !== null);
-    const job: ImportJob = {
-      id: randomUUID(),
-      database: options.database,
-      startedAt: Date.now(),
-      state: 'running',
-      cancelRequested: false,
-      progress: {
-        phase: 'tables',
-        tableIndex: 0,
-        tableCount: tables.length + deletedTables.length,
-        table: null,
-        tableRowsDone: 0,
-        tableRows: 0,
-        rowsDone: 0,
-        rowsTotal: options.includeData
-          ? tables.reduce((n, t) => n + t.rowCount, 0) +
-            deletedTables.reduce((n, t) => n + t.deletedRows, 0)
-          : 0,
-        foreignKeysDone: 0,
-        foreignKeysTotal: plan.foreignKeys.filter(
-          (fk) => fk.status === 'create',
-        ).length,
-      },
-    };
-    this.forgetOldJobs();
-    this.jobs.set(job.id, job);
-    job.done = this.run(
-      job,
-      plan,
-      chunks,
-      connection,
-      options,
-      input,
-      session.id,
-    );
-    return this.statusOf(job);
+      if (!options.database)
+        throw new BadRequestException('Specify the destination database name');
+
+      const { plan, chunks, expected } = this.exportService.statements(
+        session,
+        relationships,
+        options,
+      );
+      // These would make MySQL reject rows halfway through, leaving a half-loaded database behind.
+      const blocking = plan.quality.filter((q) => q.effect === 'fail');
+      if (blocking.length > 0) {
+        const list = blocking
+          .slice(0, 3)
+          .map((q) => `${q.table}.${q.column}: ${q.problem}`)
+          .join('; ');
+        throw new BadRequestException(
+          `Data issues that would cause MySQL to reject the import: ${blocking.length}. Fix them in the plan first (${list}${blocking.length > 3 ? '; …' : ''})`,
+        );
+      }
+
+      const connection = await this.connect(input);
+      if (options.writeMode !== 'replace') {
+        // Rows go into tables an earlier run made; a different shape would fail halfway through.
+        let problems: string[];
+        try {
+          problems = await schemaMismatches(
+            connection,
+            options.database,
+            expected,
+            options.writeMode === 'sync',
+          );
+        } catch (err) {
+          await connection.end().catch(() => {
+            /* closing anyway */
+          });
+          throw new BadRequestException(describeMysqlError(err, input));
+        }
+        if (problems.length > 0) {
+          await connection.end().catch(() => {
+            /* closing anyway */
+          });
+          throw new BadRequestException(
+            `Existing tables in "${options.database}" do not match the plan: ${problems.join('; ')}. ` +
+              'Adjust the plan or destination schema to match column types, character sets, collations and keys, or choose "Replace tables".',
+          );
+        }
+      }
+
+      if (this.stopping) {
+        await connection.end().catch(() => {
+          connection.destroy();
+        });
+        this.checkRunning();
+      }
+      const tables = plan.tables.filter((t) => !t.excluded);
+      const deletedTables = tables.filter((t) => t.deletedTable !== null);
+      const job: ImportJob = {
+        id: randomUUID(),
+        database: options.database,
+        startedAt: Date.now(),
+        state: 'running',
+        cancelRequested: false,
+        progress: {
+          phase: 'tables',
+          tableIndex: 0,
+          tableCount: tables.length + deletedTables.length,
+          table: null,
+          tableRowsDone: 0,
+          tableRows: 0,
+          rowsDone: 0,
+          rowsTotal: options.includeData
+            ? tables.reduce((n, t) => n + t.rowCount, 0) +
+              deletedTables.reduce((n, t) => n + t.deletedRows, 0)
+            : 0,
+          foreignKeysDone: 0,
+          foreignKeysTotal: plan.foreignKeys.filter(
+            (fk) => fk.status === 'create',
+          ).length,
+        },
+      };
+      this.forgetOldJobs();
+      this.jobs.set(job.id, job);
+      job.done = this.run(
+        job,
+        plan,
+        chunks,
+        connection,
+        options,
+        input,
+        session.id,
+      ).finally(release);
+      return this.statusOf(job);
+    });
   }
 
   getStatus(jobId: string): MysqlImportStatus {
@@ -458,6 +462,14 @@ export class MysqlImportService {
         const sql = executableSql(chunk.sql);
         if (sql !== null) {
           const [answer] = await connection.query<ResultSetHeader>(sql);
+          if (
+            chunk.rows &&
+            (answer.warningStatus > 0 ||
+              (chunk.sync !== 'upsert' && answer.affectedRows !== chunk.rows))
+          )
+            throw new BadRequestException(
+              'MySQL did not confirm that every row was inserted without warnings.',
+            );
           if (sync && chunk.table) {
             if (chunk.sync === 'upsert')
               countUpsert(countsOf(chunk.table), chunk.rows ?? 0, answer);
@@ -491,12 +503,22 @@ export class MysqlImportService {
           [database, table],
         );
         checkCancelled();
+        const importedRows = Number(rows[0]?.n);
+        const expected = options.includeData ? expectedRows : 0;
+        if (
+          !Number.isSafeInteger(importedRows) ||
+          importedRows < expected ||
+          (options.writeMode === 'replace' && importedRows !== expected)
+        )
+          throw new BadRequestException(
+            'Destination row count does not match the planned data.',
+          );
         verified.push({
           fileName,
           table,
           role,
-          expectedRows: options.includeData ? expectedRows : 0,
-          importedRows: Number(rows[0]?.n ?? 0),
+          expectedRows: expected,
+          importedRows,
           sync: sync ? countsOf(table) : undefined,
         });
       };

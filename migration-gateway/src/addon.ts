@@ -1,4 +1,9 @@
-import * as fs from 'fs';
+import {
+  diskBytes,
+  readBytes,
+  readChunks,
+  type ByteSource,
+} from './file-bytes';
 import type { DbfFileTypeByte } from './types/dbf-file-types.types';
 import type {
   DbfFieldDescriptor,
@@ -78,7 +83,6 @@ export interface RawDbfParseResult {
 const HEADER_SIZE = 32;
 const FIELD_DESCRIPTOR_SIZE = 32;
 const FIELD_TERMINATOR = 0x0d;
-const HEADER_TERMINATOR = 0x1a;
 const DELETED_FLAG = 0x2a; // '*'
 const PREVIEW_MEMO_CHARS = 200;
 
@@ -304,39 +308,38 @@ type RecordLayout = Pick<
 /** Which records to walk: the live ones, or only those marked deleted ('*'). */
 export type RecordSet = 'live' | 'deleted';
 
-/** Yields every record of the set as a slice; field offsets are relative to it. */
+/** A record and its one-based RECNO(), independent of the file/chunk offset. */
 export function* iterateRecords(
-  buffer: Buffer,
+  source: ByteSource,
   layout: RecordLayout,
-  set: RecordSet = 'live',
-): Generator<Buffer> {
+  set?: RecordSet,
+): Generator<{ record: Buffer; recno: number }> {
   const { firstRecordOffset, recordLength, recordCount } = layout;
-  let recordStart = firstRecordOffset;
-
-  for (
-    let scanned = 0;
-    scanned < recordCount && recordStart + recordLength <= buffer.length;
-    scanned++, recordStart += recordLength
-  ) {
-    const flag = buffer.readUInt8(recordStart);
-    // EOF marker ends the table; deleted records belong to the other set
-    if (flag === HEADER_TERMINATOR) return;
-    if ((flag === DELETED_FLAG) !== (set === 'deleted')) continue;
-    yield buffer.subarray(recordStart, recordStart + recordLength);
+  const expected = recordLength * recordCount;
+  if (firstRecordOffset + expected > source.length)
+    throw new Error(
+      'The table file is truncated before its declared last record',
+    );
+  const chunkSize =
+    Math.max(1, Math.floor((1024 * 1024) / recordLength)) * recordLength;
+  let recno = 0;
+  for (const chunk of readChunks(
+    source,
+    firstRecordOffset,
+    expected,
+    chunkSize,
+  )) {
+    for (let start = 0; start < chunk.length; start += recordLength) {
+      recno++;
+      const flag = chunk[start];
+      if (flag !== 0x20 && flag !== DELETED_FLAG)
+        throw new Error(
+          'Invalid record marker before the declared end of the table',
+        );
+      if (set && (flag === DELETED_FLAG) !== (set === 'deleted')) continue;
+      yield { record: chunk.subarray(start, start + recordLength), recno };
+    }
   }
-}
-
-/** 1-based position of a record yielded by iterateRecords — what FoxPro shows as RECNO(). */
-export function recordNumberOf(
-  buffer: Buffer,
-  layout: RecordLayout,
-  record: Buffer,
-): number {
-  return (
-    (record.byteOffset - buffer.byteOffset - layout.firstRecordOffset) /
-      layout.recordLength +
-    1
-  );
 }
 
 /**
@@ -578,7 +581,10 @@ function readDescriptors(
     if (buffer.readUInt8(cursor) === FIELD_TERMINATOR) break;
     // A field running past the record is a damaged descriptor list; stop rather than read garbage.
     const length = buffer.readUInt8(cursor + lengthAt);
-    if (fieldOffset + length > layout.recordLength) break;
+    if (length === 0 || fieldOffset + length > layout.recordLength)
+      throw new Error(
+        'Field descriptor does not fit within the declared record length',
+      );
     const nameBytes = buffer.subarray(cursor, cursor + nameLength);
     const nul = nameBytes.indexOf(0);
     fields.push({
@@ -630,7 +636,7 @@ function uniqueNames(names: readonly string[]): string[] {
 
 /** Field names plus character-field bytes from the first records: what encoding detection looks at. */
 function textSample(
-  buffer: Buffer,
+  source: ByteSource,
   layout: RecordLayout,
   fields: readonly RawField[],
 ): Buffer[] {
@@ -638,7 +644,7 @@ function textSample(
   const textFields = fields.filter((f) => f.type === 'C' || f.type === 'V');
   let size = 0;
   if (textFields.length > 0) {
-    for (const record of iterateRecords(buffer, layout)) {
+    for (const { record } of iterateRecords(source, layout, 'live')) {
       for (const f of textFields) {
         const slice = record.subarray(f.offset, f.offset + f.length);
         parts.push(slice);
@@ -654,39 +660,52 @@ export function parseDbfNative(
   filePath: string,
   previewRows: number,
 ): RawDbfParseResult {
-  return parseDbfBuffer(fs.readFileSync(filePath), previewRows);
+  return parseDbfBuffer(diskBytes(filePath), previewRows);
 }
 
 /** `encoding` forces a decoder label; null means: code page mark, else detect from the text. */
 export function parseDbfBuffer(
-  buffer: Buffer,
+  source: ByteSource,
   previewRows: number,
   memo: MemoReader | null = null,
   encoding: string | null = null,
 ): RawDbfParseResult {
-  if (buffer.length < HEADER_SIZE) {
+  if (source.length < HEADER_SIZE) {
     throw new Error(
-      `Table file is too small: ${buffer.length} ${plural(buffer.length, 'byte', 'bytes')}`,
+      `Table file is too small: ${source.length} ${plural(source.length, 'byte', 'bytes')}`,
     );
   }
 
-  const typeByte = buffer.readUInt8(0) as DbfFileTypeByte;
-  const layout = headerLayout(buffer, typeByte);
+  const header = readBytes(source, 0, HEADER_SIZE);
+  const typeByte = header.readUInt8(0) as DbfFileTypeByte;
+  const layout = headerLayout(header, typeByte);
   const { recordCount, firstRecordOffset, recordLength, codePage } = layout;
 
-  if (firstRecordOffset < HEADER_SIZE || firstRecordOffset > buffer.length) {
+  if (firstRecordOffset < HEADER_SIZE || firstRecordOffset > source.length) {
     throw new Error(`Invalid first record offset: ${firstRecordOffset}`);
   }
   if (recordLength <= 0) {
     throw new Error(`Invalid record length: ${recordLength}`);
   }
 
-  const rawFields = readDescriptors(buffer, layout, typeByte);
+  const rawFields = readDescriptors(
+    readBytes(source, 0, firstRecordOffset),
+    layout,
+    typeByte,
+  );
   const records = { firstRecordOffset, recordLength, recordCount };
+  const end = firstRecordOffset + recordLength * recordCount;
+  if (source.length - end >= recordLength) {
+    const flag = readBytes(source, end, 1)[0];
+    if (flag === 0x20 || flag === DELETED_FLAG)
+      throw new Error(
+        'The table contains records beyond its declared record count',
+      );
+  }
 
   // A code page mark is trusted unless the text is plainly UTF-8 (written by a newer tool).
   const marked = encodingFromCodePage(codePage);
-  const sample = encoding ? null : textSample(buffer, records, rawFields);
+  const sample = encoding ? null : textSample(source, records, rawFields);
   const utf8 =
     sample !== null &&
     marked !== null &&
@@ -721,7 +740,7 @@ export function parseDbfBuffer(
   const rowsToRead = Math.max(0, Math.min(previewRows, recordCount));
 
   if (rowsToRead > 0) {
-    for (const record of iterateRecords(buffer, records)) {
+    for (const { record } of iterateRecords(source, records, 'live')) {
       preview.push(
         fields.map((field) =>
           previewValue(field, record, typeByte, decoder, memo),
@@ -732,8 +751,8 @@ export function parseDbfBuffer(
   }
 
   let liveRecords = 0;
-  for (const record of iterateRecords(buffer, records)) {
-    void record;
+  for (const _row of iterateRecords(source, records, 'live')) {
+    void _row;
     liveRecords++;
   }
 

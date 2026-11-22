@@ -64,6 +64,7 @@ export interface MigrationPlan {
   targetVersion?: ServerVersion;
   id: string;
   expiresAt: string;
+  maxBytes?: number;
   sourceEngine: Engine;
   targetEngine: Engine;
   objects: PlannedObject[];
@@ -76,6 +77,7 @@ export interface MigrationStatus {
   phase: 'connecting' | 'copying' | 'committing' | 'finished';
   object?: string;
   read: number;
+  bytesRead?: number;
   written: number;
   skipped: number;
   startedAt: string;

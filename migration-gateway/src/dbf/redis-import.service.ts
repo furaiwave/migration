@@ -1,3 +1,4 @@
+import { startWithSession } from '../types/dbf-session.types';
 import {
   BadRequestException,
   Injectable,
@@ -189,58 +190,63 @@ export class RedisImportService {
     options: RedisOptions,
     uri: string,
   ): Promise<RedisImportStatus> {
-    this.checkRunning();
-    const prepared = this.prepare(session, links, options);
-    if (prepared.plan.quality.some((q) => q.effect === 'fail'))
-      throw new BadRequestException(
-        'Fix the blocking data issues before importing',
-      );
-    if (this.active >= 2)
-      throw new ServiceUnavailableException(
-        'Redis imports are busy; retry shortly',
-      );
-    this.active++;
-    let client: Client;
-    try {
-      client = await this.connect(uri);
-      if (this.stopping) {
-        if (client.isOpen) client.destroy();
-        this.checkRunning();
+    return startWithSession(session, async (release) => {
+      this.checkRunning();
+      const prepared = this.prepare(session, links, options);
+      if (prepared.plan.quality.some((q) => q.effect === 'fail'))
+        throw new BadRequestException(
+          'Fix the blocking data issues before importing',
+        );
+      if (this.active >= 2)
+        throw new ServiceUnavailableException(
+          'Redis imports are busy; retry shortly',
+        );
+      this.active++;
+      let client: Client;
+      try {
+        client = await this.connect(uri);
+        if (this.stopping) {
+          if (client.isOpen) client.destroy();
+          this.checkRunning();
+        }
+      } catch (err) {
+        this.active--;
+        throw err;
       }
-    } catch (err) {
-      this.active--;
-      throw err;
-    }
-    for (const [id, job] of this.jobs)
-      if (job.finished && Date.now() - job.finished > 3600000)
-        this.jobs.delete(id);
-    const tables = prepared.plan.tables;
-    const job: Job = {
-      cancel: false,
-      started: Date.now(),
-      status: {
-        jobId: randomUUID(),
-        database: new URL(uri).pathname.slice(1) || '0',
-        state: 'running',
-        progress: {
-          phase: 'records',
-          table: null,
-          tableIndex: 0,
-          tableCount:
-            tables.length + tables.filter((t) => t.deletedTable).length,
-          tableRowsDone: 0,
-          rowsDone: 0,
-          rowsTotal: tables.reduce(
-            (sum, t) => sum + t.rowCount + (t.deletedTable ? t.deletedRows : 0),
-            0,
-          ),
-          elapsedMs: 0,
+      for (const [id, job] of this.jobs)
+        if (job.finished && Date.now() - job.finished > 3600000)
+          this.jobs.delete(id);
+      const tables = prepared.plan.tables;
+      const job: Job = {
+        cancel: false,
+        started: Date.now(),
+        status: {
+          jobId: randomUUID(),
+          database: new URL(uri).pathname.slice(1) || '0',
+          state: 'running',
+          progress: {
+            phase: 'records',
+            table: null,
+            tableIndex: 0,
+            tableCount:
+              tables.length + tables.filter((t) => t.deletedTable).length,
+            tableRowsDone: 0,
+            rowsDone: 0,
+            rowsTotal: tables.reduce(
+              (sum, t) =>
+                sum + t.rowCount + (t.deletedTable ? t.deletedRows : 0),
+              0,
+            ),
+            elapsedMs: 0,
+          },
         },
-      },
-    };
-    this.jobs.set(job.status.jobId, job);
-    job.done = this.run(job, prepared.source, options, client);
-    return this.snapshot(job);
+      };
+      this.jobs.set(job.status.jobId, job);
+      job.done = this.run(job, prepared.source, options, client).finally(
+        release,
+      );
+      return this.snapshot(job);
+    });
   }
   private async run(
     job: Job,

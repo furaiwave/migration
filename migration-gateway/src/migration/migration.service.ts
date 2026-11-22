@@ -8,6 +8,7 @@ import { randomUUID } from 'crypto';
 import { MongoClient } from 'mongodb';
 import { MigrationConnectors } from './connectors';
 import { validateUpgrade } from './versions';
+import { chargeRow, MAX_MIGRATION_BYTES } from './limits';
 import {
   identifier,
   MigrationError,
@@ -300,7 +301,7 @@ export class MigrationService {
       }
       if (request.source.engine === 'redis')
         warnings.push(
-          'Redis uses SCAN and deduplicates key fingerprints in memory. Keys expiring during migration may be skipped; DUMP payloads require a compatible Redis version and modules when restored.',
+          'Redis uses SCAN. If a key expires before it can be copied, the job fails. DUMP payloads require a compatible Redis version and modules when restored.',
         );
       if (engine === 'redis')
         warnings.push(
@@ -323,6 +324,7 @@ export class MigrationService {
       const view: MigrationPlan = {
         id: randomUUID(),
         expiresAt: new Date(expires).toISOString(),
+        maxBytes: MAX_MIGRATION_BYTES,
         mode: request.mode ?? 'transfer',
         ...versions,
         sourceEngine: request.source.engine,
@@ -364,6 +366,7 @@ export class MigrationService {
         state: 'running',
         phase: 'connecting',
         read: 0,
+        bytesRead: 0,
         written: 0,
         skipped: 0,
         startedAt: new Date().toISOString(),
@@ -445,15 +448,25 @@ export class MigrationService {
       writing = true;
       await target.begin(plan.view.objects);
       job.status.phase = 'copying';
+      let bytesRead = 0;
       for (const object of plan.view.objects) {
         job.status.object = object.source.name;
         let ordinal = 0;
         for await (const row of source.read(object.source, signal)) {
           signal.throwIfAborted();
           job.status.read++;
-          if (await target.write(object, row, ++ordinal)) job.status.written++;
-          else job.status.skipped++;
+          bytesRead = chargeRow(bytesRead, row);
+          job.status.bytesRead = bytesRead;
+          if (!(await target.write(object, row, ++ordinal))) {
+            job.status.skipped++;
+            throw new MigrationError(
+              'A source record was skipped. The migration could not be verified.',
+            );
+          }
+          job.status.written++;
         }
+        signal.throwIfAborted();
+        await target.verify?.(object, ordinal);
       }
       signal.throwIfAborted();
       job.status.phase = 'committing';

@@ -1,18 +1,21 @@
 import type { Engine } from "@/api/migration.types";
+import type { DumpSchema } from "./sqlDump";
 
 export interface StructureObject {
   schema: string;
   name: string;
+  path?: readonly string[];
   kind: "table" | "view" | "collection" | "keys";
   columns: {
     name: string;
     dataType: string;
-    nullable: boolean;
+    nullable?: boolean;
+    primary?: boolean;
     ordinal: number;
   }[];
 }
 export interface StructureReport {
-  engine: Engine;
+  engine: Engine | "sqlite";
   database: string;
   objects: StructureObject[];
   truncated: boolean;
@@ -24,6 +27,8 @@ export interface SchemaTreeNode {
   kind: "database" | "schema" | "column" | StructureObject["kind"];
   dataType?: string;
   nullable?: boolean;
+  primary?: boolean;
+  object?: StructureObject;
   children: SchemaTreeNode[];
 }
 export interface VisibleSchemaNode {
@@ -32,6 +37,37 @@ export interface VisibleSchemaNode {
   parentId?: string;
   position: number;
   siblings: number;
+}
+
+export function objectPath(object: StructureObject): readonly string[] {
+  return (
+    object.path ??
+    (object.schema ? [object.schema, object.name] : [object.name])
+  );
+}
+
+export function structureFromDump(
+  dump: DumpSchema,
+  fileName: string,
+): StructureReport {
+  return {
+    engine: dump.dialect,
+    database: fileName,
+    elapsedMs: 0,
+    truncated: false,
+    objects: dump.tables.map(({ path, columns }) => ({
+      schema: path.slice(0, -1).join("."),
+      name: path.at(-1) ?? "",
+      path,
+      kind: "table",
+      columns: columns.map((column, ordinal) => ({
+        name: column.name,
+        dataType: column.type,
+        primary: column.primary,
+        ordinal,
+      })),
+    })),
+  };
 }
 
 export function createSchemaTree(report: StructureReport): SchemaTreeNode {
@@ -46,46 +82,45 @@ export function createSchemaTree(report: StructureReport): SchemaTreeNode {
     (a, b) => a.schema.localeCompare(b.schema) || a.name.localeCompare(b.name),
   );
   for (const object of objects) {
+    const path = objectPath(object);
     let parent = root;
     // MySQL's selected database is its schema; MongoDB and Redis have no SQL schema level.
     if (
       report.engine === "postgres" ||
       report.engine === "mssql" ||
+      report.engine === "sqlite" ||
       (report.engine === "mysql" &&
-        object.schema &&
-        object.schema !== report.database)
+        (object.path || (object.schema && object.schema !== report.database)))
     ) {
-      let schema = schemas.get(object.schema);
+      const schemaId = JSON.stringify(["schema", ...path.slice(0, -1)]);
+      let schema = schemas.get(schemaId);
       if (!schema) {
         schema = {
-          id: JSON.stringify(["schema", object.schema]),
+          id: schemaId,
           name: object.schema,
           kind: "schema",
           children: [],
         };
-        schemas.set(object.schema, schema);
+        schemas.set(schemaId, schema);
         root.children.push(schema);
       }
       parent = schema;
     }
     parent.children.push({
-      id: JSON.stringify(["object", object.schema, object.name]),
+      id: JSON.stringify(["object", ...path]),
       name: object.name,
       kind: object.kind,
+      object,
       children: [...object.columns]
         .sort((a, b) => a.ordinal - b.ordinal)
         .map((column) => ({
-          id: JSON.stringify([
-            "column",
-            object.schema,
-            object.name,
-            column.name,
-            column.ordinal,
-          ]),
+          id: JSON.stringify(["column", path, column.name, column.ordinal]),
           name: column.name,
           kind: "column",
           dataType: column.dataType,
           nullable: column.nullable,
+          primary: column.primary,
+          object,
           children: [],
         })),
     });

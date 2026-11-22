@@ -21,6 +21,7 @@ export interface Target {
   check(objects: PlannedObject[]): Promise<void>;
   begin(objects: PlannedObject[]): Promise<void>;
   write(object: PlannedObject, row: Row, ordinal: number): Promise<boolean>;
+  verify?(object: PlannedObject, expectedRows: number): Promise<void>;
   commit(): Promise<void>;
   rollback(): Promise<boolean>;
   close(): Promise<void>;

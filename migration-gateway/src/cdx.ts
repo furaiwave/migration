@@ -1,3 +1,4 @@
+import { readBytes, type ByteSource } from './file-bytes';
 /**
  * Reader for FoxPro compound index files (.CDX). Only the list of tags is read, not their keys:
  * MySQL rebuilds the indexes from the data, it just needs to know which ones existed.
@@ -50,28 +51,30 @@ export function cdxFileOf(fileName: string): boolean {
 
 /** Tags in the order FoxPro lists them (alphabetical). Throws on a file that is not a compact CDX. */
 export function readCdxTags(
-  buffer: Buffer,
+  source: ByteSource,
   decoder: TextDecoderLike,
 ): CdxTag[] {
-  if (buffer.length < TAG_HEADER || buffer.length % PAGE !== 0)
+  if (source.length < TAG_HEADER || source.length % PAGE !== 0)
     throw new Error(
-      `not a .CDX file (${buffer.length} ${plural(buffer.length, 'byte', 'bytes')})`,
+      `not a .CDX file (${source.length} ${plural(source.length, 'byte', 'bytes')})`,
     );
-  if ((buffer[14] & OPT_COMPACT) === 0)
+  const header = readBytes(source, 0, TAG_HEADER);
+  if ((header[14] & OPT_COMPACT) === 0)
     throw new Error(
       'only compact .CDX files are supported (FoxPro 2.x / Visual FoxPro)',
     );
 
-  const keyLength = buffer.readUInt16LE(12);
-  const entries = readTree(buffer, buffer.readInt32LE(0), keyLength);
+  const keyLength = header.readUInt16LE(12);
+  const entries = readTree(source, header.readInt32LE(0), keyLength);
 
   return entries.map(({ key, recno: offset }) => {
-    if (offset < 0 || offset + TAG_HEADER > buffer.length)
+    if (offset < 0 || offset + TAG_HEADER > source.length)
       throw new Error(`tag ${key} points outside the file`);
-    const options = buffer[offset + 14];
-    const forLength = buffer.readUInt16LE(offset + 506);
-    const exprLength = buffer.readUInt16LE(offset + 510);
-    const pool = buffer.subarray(offset + PAGE, offset + TAG_HEADER);
+    const tag = readBytes(source, offset, TAG_HEADER);
+    const options = tag[14];
+    const forLength = tag.readUInt16LE(506);
+    const exprLength = tag.readUInt16LE(510);
+    const pool = tag.subarray(PAGE);
     const text = (from: number, length: number) => {
       const bytes = pool.subarray(from, Math.min(pool.length, from + length));
       const nul = bytes.indexOf(0);
@@ -85,7 +88,7 @@ export function readCdxTags(
       filter: filter === '' ? null : filter,
       unique: (options & OPT_UNIQUE) !== 0,
       candidate: (options & OPT_CANDIDATE) !== 0,
-      descending: buffer.readUInt16LE(offset + 502) !== 0,
+      descending: tag.readUInt16LE(502) !== 0,
     };
   });
 }
@@ -96,7 +99,7 @@ interface TreeEntry {
 }
 
 function readTree(
-  buffer: Buffer,
+  source: ByteSource,
   root: number,
   keyLength: number,
 ): TreeEntry[] {
@@ -105,14 +108,14 @@ function readTree(
   const visit = (page: number) => {
     if (
       page < 0 ||
-      page + PAGE > buffer.length ||
+      page + PAGE > source.length ||
       page % PAGE !== 0 ||
       seen.has(page) ||
       seen.size >= MAX_NODES
     )
       throw new Error('corrupted index tree');
     seen.add(page);
-    const node = buffer.subarray(page, page + PAGE);
+    const node = readBytes(source, page, PAGE);
     const count = node.readUInt16LE(2);
     if (node.readUInt16LE(0) & LEAF) {
       out.push(...readLeaf(node, count, keyLength));

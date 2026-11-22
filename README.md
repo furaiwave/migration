@@ -47,6 +47,14 @@ Translation catalog: `client/src/i18n/messages.json`. Check it with `cd client` 
 
 Use the button next to the language selector to switch between light and dark themes. The desktop interface uses centered work areas, soft charcoal surfaces in dark mode, fine line icons, and green/red outlined actions. Your choice persists between launches; before a manual selection, the theme follows the system preference.
 
+## Migration size
+
+A table-file upload supports up to 1 TB (1,000,000,000,000 bytes) of DBF, memo and CDX files per session. The gateway writes uploads to disk and scans the files in blocks. Keep sufficient space in the sessions directory. The normal 30-table limit and the individual source/destination format limits still apply. A single memo can be up to 64 MiB, subject to the destination value limit.
+
+Import defaults preserve empty strings and keep records marked deleted in separate tables, collections or Redis keys. Incomplete table files, unreadable values and unavailable memo values stop the import. For large file sets, the plan omits automatic key inference to keep memory bounded and reports that choice. Review the conversion plan and destination schema before starting.
+
+Between-database transfers use the same 1 TB limit per job and stream source rows. See [MIGRATIONS.md](MIGRATIONS.md) for how the gateway counts data, verifies writes and handles interrupted jobs.
+
 ## MySQL synchronization
 
 Live MySQL Sync checks existing unique indexes before writing. Every unique index must include the complete planned primary key; prefix and expression indexes do not establish that identity. An unrelated unique index could otherwise direct an upsert to a row with a different primary key, as described in the [MySQL upsert documentation](https://dev.mysql.com/doc/refman/8.4/en/insert-on-duplicate.html). Review a rejected schema or choose another import mode explicitly.

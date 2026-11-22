@@ -25,10 +25,10 @@ const DEFAULT_OPTIONS: MysqlExportOptions = {
     foreignKeys: true,
     writeMode: 'replace',
     syncDeletes: false,
-    keepDeleted: false,
+    keepDeleted: true,
     indexes: true,
-    emptyStringsAsNull: true,
-    orphansAsNull: true,
+    emptyStringsAsNull: false,
+    orphansAsNull: false,
     overrides: {},
 }
 

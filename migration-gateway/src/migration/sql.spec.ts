@@ -30,6 +30,7 @@ const object: PlannedObject = {
 function db(): jest.Mocked<SqlConnection> {
   return {
     query: jest.fn(async () => []),
+    insert: jest.fn(async () => {}),
     rows: jest.fn(async function* () {}),
     close: jest.fn(async () => {}),
   } as unknown as jest.Mocked<SqlConnection>;
@@ -186,8 +187,8 @@ describe('SQL data fidelity and destination protection', () => {
     });
     const attack = "'); DROP TABLE destination; --";
     await target.write(object, { value: attack });
-    expect(connection.query.mock.calls[0][0]).not.toContain(attack);
-    expect(connection.query.mock.calls[0][1]).toEqual([attack]);
+    expect(connection.insert.mock.calls[0][0]).not.toContain(attack);
+    expect(connection.insert.mock.calls[0][1]).toEqual([attack]);
   });
   test('MySQL uses strict mode and rolls back data after table creation', async () => {
     const connection = db();

@@ -1,4 +1,13 @@
-import { useMemo, useRef, useState, type KeyboardEvent } from "react";
+import {
+  memo,
+  useCallback,
+  useDeferredValue,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
 import {
   ChevronRight,
   Columns3,
@@ -51,7 +60,17 @@ const icons = {
   keys: KeyRound,
 };
 
-export function DatabaseSchemaTree({ report }: { report: StructureReport }) {
+interface SchemaTreeProps {
+  report: StructureReport;
+  compact?: boolean;
+  renderSelection?: (node: SchemaTreeNode) => ReactNode;
+}
+
+export const DatabaseSchemaTree = memo(function DatabaseSchemaTree({
+  report,
+  compact = false,
+  renderSelection,
+}: SchemaTreeProps) {
   useLanguage();
   const root = useMemo(() => createSchemaTree(report), [report]);
   const [query, setQuery] = useState("");
@@ -59,7 +78,7 @@ export function DatabaseSchemaTree({ report }: { report: StructureReport }) {
     () =>
       new Set([
         root.id,
-        ...root.children
+        ...(compact ? [] : root.children)
           .filter((node) => node.kind === "schema")
           .map((node) => node.id),
       ]),
@@ -68,12 +87,20 @@ export function DatabaseSchemaTree({ report }: { report: StructureReport }) {
     () => new Set(),
   );
   const [focused, setFocused] = useState(root.id);
+  const [selected, setSelected] = useState<string | null>(null);
   const buttons = useRef(new Map<string, HTMLButtonElement>());
-  const searching = !!query.trim();
-  const isExpanded = (id: string) =>
-    searching ? !searchCollapsed.has(id) : expanded.has(id);
-  const filtered = filterSchemaTree(root, query);
-  const rows = visibleSchemaNodes(filtered, isExpanded);
+  const deferredQuery = useDeferredValue(query);
+  const searching = !!deferredQuery.trim();
+  const isExpanded = useCallback(
+    (id: string) => (searching ? !searchCollapsed.has(id) : expanded.has(id)),
+    [searching, searchCollapsed, expanded],
+  );
+  const rows = useMemo(
+    () => visibleSchemaNodes(filterSchemaTree(root, deferredQuery), isExpanded),
+    [root, deferredQuery, isExpanded],
+  );
+  const selection =
+    renderSelection && rows.find(({ node }) => node.id === selected)?.node;
   const tabStop = rows.some((row) => row.node.id === focused)
     ? focused
     : rows[0]?.node.id;
@@ -154,14 +181,16 @@ export function DatabaseSchemaTree({ report }: { report: StructureReport }) {
             }}
           />
         </label>
-        <div className="flex flex-wrap gap-1">
-          <Button size="sm" variant="ghost" onClick={expandAll}>
-            {translate("Expand all")}
-          </Button>
-          <Button size="sm" variant="ghost" onClick={collapseAll}>
-            {translate("Collapse all")}
-          </Button>
-        </div>
+        {!compact && (
+          <div className="flex flex-wrap gap-1">
+            <Button size="sm" variant="ghost" onClick={expandAll}>
+              {translate("Expand all")}
+            </Button>
+            <Button size="sm" variant="ghost" onClick={collapseAll}>
+              {translate("Collapse all")}
+            </Button>
+          </div>
+        )}
       </div>
       <div className="schema-browser-scroll">
         {rows.length ? (
@@ -189,16 +218,22 @@ export function DatabaseSchemaTree({ report }: { report: StructureReport }) {
                   aria-posinset={row.position}
                   aria-setsize={row.siblings}
                   aria-expanded={branch ? open : undefined}
+                  aria-selected={
+                    renderSelection && node.object
+                      ? selected === node.id
+                      : undefined
+                  }
                   aria-label={
                     (node.name || translate("Default schema")) +
                     ", " +
                     nodeLabel(node) +
                     (node.dataType ? ", " + node.dataType : "") +
-                    (node.kind === "column"
+                    (node.kind === "column" && node.nullable !== undefined
                       ? node.nullable
                         ? ", NULL"
                         : ", NOT NULL"
-                      : "")
+                      : "") +
+                    (node.primary ? ", " + translate("Primary key") : "")
                   }
                   tabIndex={tabStop === node.id ? 0 : -1}
                   className="schema-tree-row"
@@ -211,6 +246,8 @@ export function DatabaseSchemaTree({ report }: { report: StructureReport }) {
                   onFocus={() => setFocused(node.id)}
                   onClick={() => {
                     setFocused(node.id);
+                    if (renderSelection)
+                      setSelected(node.object ? node.id : null);
                     if (branch) toggle(node.id);
                   }}
                   onKeyDown={(event) => navigate(event, row, index)}
@@ -237,7 +274,10 @@ export function DatabaseSchemaTree({ report }: { report: StructureReport }) {
                       {node.children.length}
                     </span>
                   )}
-                  {node.kind === "column" && (
+                  {node.primary && (
+                    <KeyRound className="size-3 shrink-0" aria-hidden="true" />
+                  )}
+                  {node.kind === "column" && node.nullable !== undefined && (
                     <span className="schema-tree-null">
                       {node.nullable ? "NULL" : "NOT NULL"}
                     </span>
@@ -252,6 +292,7 @@ export function DatabaseSchemaTree({ report }: { report: StructureReport }) {
           </p>
         )}
       </div>
+      {selection && renderSelection?.(selection)}
     </div>
   );
-}
+});

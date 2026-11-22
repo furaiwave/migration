@@ -60,7 +60,7 @@ export function RedisImportPanel({
     prefix: "data",
     writeMode: "new",
     ttlSeconds: 0,
-    keepDeleted: false,
+    keepDeleted: true,
   });
   const test = useApiMutation(testConnection);
   const planRun = useApiMutation(prepare);

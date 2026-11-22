@@ -1,4 +1,10 @@
 export type EditorEngine = "postgres" | "mysql" | "mssql";
+export type SqlDialect = EditorEngine | "sqlite";
+export type SqlExplorerSource = "database" | "dump";
+export interface SqlExplorerState {
+  source: SqlExplorerSource;
+  panel: "schema" | "history";
+}
 export interface EditorConnection {
   engine: EditorEngine;
   host: string;
@@ -22,7 +28,7 @@ export interface QuerySet {
   clipped: boolean;
 }
 export interface QueryReport {
-  connector: "rust";
+  connector: "rust" | "wasm";
   elapsedMs: number;
   truncated: boolean;
   error: {

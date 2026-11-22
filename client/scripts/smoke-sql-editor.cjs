@@ -5,6 +5,7 @@ const http = require('node:http');
 const { spawn } = require('node:child_process');
 const root = path.resolve(__dirname, '..');
 const dist = path.join(root, 'dist');
+const testUrl = process.env.SQL_EDITOR_TEST_URL;
 const cache = path.join(root, 'node_modules', '.cache');
 fs.mkdirSync(cache, { recursive: true });
 const profile = fs.mkdtempSync(path.join(cache, 'sql-editor-browser-'));
@@ -34,12 +35,12 @@ const server = http.createServer((request, response) => {
   let file = path.resolve(dist, '.' + pathname);
   if (file !== dist && !file.startsWith(dist + path.sep)) { response.writeHead(403); response.end(); return; }
   if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(dist, 'index.html');
-  response.setHeader('Content-Type', ({ '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.woff2': 'font/woff2' })[path.extname(file)] || 'application/octet-stream');
+  response.setHeader('Content-Type', ({ '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.wasm': 'application/wasm' })[path.extname(file)] || 'application/octet-stream');
   response.end(fs.readFileSync(file));
 });
 async function main() {
   try {
-    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    if (!testUrl) await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     browser = spawn(process.env.I18N_TEST_BROWSER || 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--disable-background-networking', '--remote-debugging-port=0', '--remote-debugging-address=127.0.0.1', '--user-data-dir=' + profile, 'about:blank'], { windowsHide: true, stdio: 'ignore' });
     const portFile = path.join(profile, 'DevToolsActivePort');
     for (let i = 0; !fs.existsSync(portFile) && i < 100; i++) await sleep(100);
@@ -108,7 +109,7 @@ async function main() {
     await send('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:'dark'}]});
     await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1100,deviceScaleFactor:1,mobile:false});
     await send('Fetch.enable',{patterns:[{urlPattern:'*/dbf/native/*'}]});
-    await send('Page.navigate',{url:'http://127.0.0.1:'+server.address().port});
+    await send('Page.navigate',{url:testUrl ?? 'http://127.0.0.1:'+server.address().port});
     await waitFor("!!document.querySelector('[data-workspace-link=editor]')");
     await evaluate("document.querySelector('[data-workspace-link=editor]').click()");
     await waitFor("!!document.querySelector('.cm-content')");
@@ -118,7 +119,9 @@ async function main() {
     await evaluate("document.querySelector('.sql-connect-actions [aria-label=\"Save connection\"]').click()");
     assert.equal(await evaluate("JSON.stringify(localStorage).includes('editor-password-secret')"),false);
     await evaluate("document.querySelector('.sql-connection-form form').requestSubmit()");
-    await waitFor("document.querySelector('.sql-connection-status').textContent.includes('Connected') && document.querySelector('.sql-object-tree').innerText.includes('users')");
+    await waitFor("document.querySelector('.sql-connection-status').textContent.includes('Connected') && !!document.querySelector('.sql-object-tree [role=tree]')");
+    await evaluate("document.querySelector('.sql-object-tree [data-kind=schema][data-name=public]').click()");
+    await waitFor("!!document.querySelector('.sql-object-tree [data-kind=table][data-name=users]')");
     assert.equal(nativeRequests.find(r=>r.pathname.endsWith('/inspect')).body.password,'editor-password-secret');
     const key=async(key,code,virtual,modifiers=0)=>{
       await send('Input.dispatchKeyEvent',{type:'keyDown',key,code,windowsVirtualKeyCode:virtual,modifiers});
@@ -184,7 +187,7 @@ async function main() {
     assert.ok(await evaluate("document.querySelectorAll('.sql-grid-row [role=gridcell]').length")<1000);
     await evaluate("(()=>{const e=document.querySelector('.sql-grid-viewport');e.scrollTop=0;e.scrollLeft=0;e.dispatchEvent(new Event('scroll'));})()");
 
-    await evaluate("window.__downloads=[];window.__blobs=new Map();const originalUrl=URL.createObjectURL;URL.createObjectURL=blob=>{const url=originalUrl(blob);window.__blobs.set(url,blob);return url;};HTMLAnchorElement.prototype.click=function(){if(this.download)window.__downloads.push({name:this.download,blob:window.__blobs.get(this.href)});};");
+    await evaluate("window.__downloads=[];window.__blobs=new Map();const originalUrl=URL.createObjectURL;URL.createObjectURL=blob=>{const url=originalUrl(blob);window.__blobs.set(url,blob);return url;};const originalClick=HTMLAnchorElement.prototype.click;HTMLAnchorElement.prototype.click=function(){if(this.download)window.__downloads.push({name:this.download,blob:window.__blobs.get(this.href)});else originalClick.call(this);};");
     await evaluate("Array.from(document.querySelectorAll('.sql-result-tools button')).find(b=>b.textContent.includes('CSV')).click()");
     const csv=await evaluate("window.__downloads.find(d=>d.name.endsWith('.csv')).blob.text()");
     assert.ok(csv.startsWith('"id"'));assert.ok(csv.includes('9007199254740993'));
@@ -217,23 +220,138 @@ async function main() {
     await evaluate("document.querySelector('[aria-label=\"Save SQL file\"]').click()");
     assert.equal(await evaluate("window.__downloads.find(d=>d.name==='local.sql').blob.text()"),"SELECT 'file_editor_marker';");
     assert.equal(await evaluate("JSON.stringify(localStorage).includes('editor-password-secret') || JSON.stringify(localStorage).includes('file_editor_marker') || JSON.stringify(localStorage).includes('SELECT * FROM public.events')"),false);
+    await evaluate("document.querySelector('.sql-object-tree [data-kind=table][data-name=users]').click()");
+    await waitFor("!!document.querySelector('.sql-object-tree [data-kind=column][data-name=id]')");
     await evaluate("document.querySelector('[aria-label=\"Browse table users\"]').click()");
     await waitFor("Array.from(document.querySelectorAll('.sql-tab-bar [role=tab]')).some(tab=>tab.textContent.includes('users')) && !!document.querySelector('.sql-grid-row')");
     assert.equal(nativeRequests.filter(r=>r.pathname.endsWith('/query')).at(-1).body.sql,'SELECT * FROM "public"."users" LIMIT 5000;');
     await evaluate("Array.from(document.querySelectorAll('.sql-schema-heading button')).find(button=>button.textContent.includes('History')).click()");
     await waitFor("document.querySelectorAll('.sql-history>button').length > 0");
+    const sourcePill = async (label) => evaluate("Array.from(document.querySelectorAll('.sql-source-tabs button')).find(b=>b.textContent.trim()==="+JSON.stringify(label)+").click()");
+    const attach = async (selector, sql, name) => evaluate("(()=>{const i=document.querySelector("+JSON.stringify(selector)+"),d=new DataTransfer();d.items.add(new File(["+JSON.stringify(sql)+"],"+JSON.stringify(name)+"));i.files=d.files;i.dispatchEvent(new Event('change',{bubbles:true}));})()");
+    const treeRow = async (kind, name) => evaluate("Array.from(document.querySelectorAll('.sql-object-tree [role=treeitem]')).find(row=>row.dataset.kind==="+JSON.stringify(kind)+"&&row.dataset.name==="+JSON.stringify(name)+").click()");
+    const selectionAction = async (label) => evaluate("Array.from(document.querySelectorAll('.sql-schema-selection button')).find(b=>b.textContent.trim()==="+JSON.stringify(label)+").click()");
+    const expectCell = async value => {
+      const result = "Array.from(document.querySelectorAll('.sql-grid-row [role=gridcell]')).some(c=>c.textContent==="+JSON.stringify(value)+")";
+      const alert = "document.querySelector('.sql-workspace .sql-error')?.textContent";
+      await waitFor(`${result} || !!(${alert})`);
+      assert.equal(await evaluate(result), true, await evaluate(alert));
+    };
+
+    const beforeDumpRequests = requests.length;
+    const beforeDumpQueries = queryCount();
+    await evaluate("document.querySelector('[data-workspace-link=dump]').click()");
+    await waitFor("!!document.querySelector('.workspace-dump-upload input[type=file]')");
+    await attach(".workspace-dump-upload input", [
+      '-- PostgreSQL database dump', '\\restrict smoke', 'SET standard_conforming_strings = on;',
+      "SELECT pg_catalog.set_config('search_path', '', false);", 'CREATE SCHEMA "Sales.EU";',
+      'CREATE TABLE "Sales.EU"."event.logs" ("order.id" bigint PRIMARY KEY, label text, amount numeric(35,10), payload bytea);',
+      'ALTER TABLE "Sales.EU"."event.logs" OWNER TO different_server;',
+      'COPY "Sales.EU"."event.logs" ("order.id", label, amount, payload) FROM stdin;',
+      '9007199254740993\tcopy;value\t12345678901234567890.1234567890\t\\\\x00ff',
+      '9007199254740994\t\\N\t0.0000000001\t\\N', '\\.', '\\unrestrict smoke', '',
+    ].join('\n'), "backup.sql");
+    await waitFor("Array.from(document.querySelectorAll('main button')).some(b=>b.textContent==='Open in SQL editor')");
+    await evaluate("Array.from(document.querySelectorAll('main button')).find(b=>b.textContent==='Open in SQL editor').click()");
+    await waitFor("document.querySelector('.sql-workspace-heading p').textContent==='backup.sql'");
+    // The schema panel replaces the history panel on handoff.
+    const tables = await evaluate("!!document.querySelector('.sql-object-tree [role=tree]')");
+    assert.equal(tables, true);
+    await treeRow("schema", "Sales.EU");
+    await treeRow("table", "event.logs");
+    await selectionAction("Open query");
+    const expectedDraft = 'SELECT * FROM "Sales.EU"."event.logs" LIMIT 5000;';
+    await waitFor("document.querySelector('.cm-content').innerText.includes("+JSON.stringify(expectedDraft)+")");
+    assert.equal(await evaluate("document.querySelector('.sql-query-toolbar button').disabled"), false);
+    await key("Enter", "Enter", 13, 2);
+    await expectCell('9007199254740993');
+    await expectCell('copy;value');
+    await expectCell('12345678901234567890.1234567890');
+    await expectCell('\\x00ff');
+    assert.equal(queryCount(), beforeDumpQueries);
+    await setSql('SELECT COUNT(*) FROM "Sales.EU"."event.logs" WHERE label IS NULL;');
+    await key("Enter", "Enter", 13, 2);
+    await expectCell('1');
+    await treeRow("column", "order.id");
+    await selectionAction("Insert column name");
+    await waitFor("document.querySelector('.cm-content').innerText.includes("+JSON.stringify('"order.id"')+")");
+    await setSql("SELECT * FROM ev");
+    await key(" ", "Space", 32, 2);
+    await waitFor("document.querySelector('.cm-tooltip-autocomplete')?.textContent.includes('event.logs')");
+    await key("Escape", "Escape", 27);
+    await sourcePill("Database");
+    await waitFor("!document.querySelector('.sql-query-toolbar button').disabled && document.querySelector('.sql-connection-status').textContent.includes('Connected')");
+    await sourcePill("SQL dump");
+    await attach(".sql-dump-controls input[type=file]", "PRAGMA foreign_keys=ON; BEGIN TRANSACTION; CREATE TABLE local_items(id integer PRIMARY KEY, label text, payload blob); INSERT INTO local_items VALUES (9223372036854775807, 'sqlite;value', X'0100FF'); COMMIT;", "local.sql");
+    await waitFor("!!document.querySelector('.sql-object-tree [data-kind=schema][data-name=main]')");
+    await treeRow("schema", "main");
+    await treeRow("table", "local_items");
+    await selectionAction("Browse rows");
+    await waitFor("document.querySelector('.cm-content').innerText.includes("+JSON.stringify('SELECT * FROM "main"."local_items"')+")");
+    await expectCell('9223372036854775807');
+    await expectCell('sqlite;value');
+    await expectCell('\\x0100ff');
+    await setSql("UPDATE local_items SET label = 'local-only'; SELECT label FROM local_items;");
+    await key("Enter", "Enter", 13, 2);
+    await waitFor("document.querySelectorAll('.sql-result-tabs button').length === 2");
+    await evaluate("document.querySelectorAll('.sql-result-tabs button')[1].click()");
+    await expectCell('local-only');
+    await setSql('WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x + 1 FROM n) SELECT sum(x) FROM n;');
+    await key("Enter", "Enter", 13, 2);
+    await waitFor("Array.from(document.querySelectorAll('.sql-query-toolbar button')).some(b=>b.textContent==='Stop')");
+    await evaluate("Array.from(document.querySelectorAll('.sql-query-toolbar button')).find(b=>b.textContent==='Stop').click()");
+    await waitFor("document.querySelector('.sql-notice')?.textContent.includes('The dump will reload')");
+    await setSql('SELECT label FROM local_items;');
+    await key("Enter", "Enter", 13, 2);
+    await expectCell('sqlite;value');
+
+    const tick = String.fromCharCode(96);
+    const quoted = name => tick + name + tick;
+    const orders = quoted('order.lines');
+    const mysql = [
+      '/*M!999999\\- enable the sandbox mode */', '-- MariaDB dump', 'SET NAMES utf8mb4;',
+      'SET @DBF_OLD_SQL_MODE = @@SESSION.sql_mode;',
+      "SET SESSION sql_mode = CONCAT_WS(',', 'STRICT_ALL_TABLES', NULLIF(REPLACE(@@SESSION.sql_mode, 'NO_BACKSLASH_ESCAPES', ''), ''));",
+      `CREATE DATABASE IF NOT EXISTS ${quoted('Sales.Backup')} CHARACTER SET utf8mb4;`, `USE ${quoted('Sales.Backup')};`,
+      `DROP TABLE IF EXISTS ${orders};`,
+      `CREATE TABLE ${orders} (${quoted('id')} BIGINT UNSIGNED, amount DECIMAL(32,5), memo TEXT, payload BLOB, PRIMARY KEY(id)) ENGINE=InnoDB;`,
+      `LOCK TABLES ${orders} WRITE;`, `/*!40000 ALTER TABLE ${orders} DISABLE KEYS */;`,
+      `INSERT INTO ${orders} (amount, id, payload, memo) VALUES (123456789012345678901.12345, 18446744073709551615, X'0a00fe', 'line\\nO\\'Brien'), (0, 2, NULL, NULL);`,
+      `/*!40000 ALTER TABLE ${orders} ENABLE KEYS */;`, 'UNLOCK TABLES;', 'SET SESSION sql_mode = @DBF_OLD_SQL_MODE;',
+    ].join('\n');
+    await attach('.sql-dump-controls input[type=file]', mysql, 'mysql.sql');
+    await waitFor("!!document.querySelector('.sql-object-tree [data-kind=schema][data-name=\"Sales.Backup\"]')");
+    await treeRow('schema', 'Sales.Backup');
+    await treeRow('table', 'order.lines');
+    await selectionAction('Browse rows');
+    await expectCell('18446744073709551615');
+    await expectCell('123456789012345678901.12345');
+    await expectCell('line\nO\'Brien');
+    await expectCell('\\x0a00fe');
+    assert.match(await evaluate("document.querySelector('.sql-editor-footnote').textContent"), /PostgreSQL syntax/);
+    await setSql('SELECT count(*) AS total FROM "order.lines";');
+    await key('Enter','Enter',13,2);
+    await expectCell('2');
+
+    await attach('.sql-dump-controls input[type=file]', mysql + `\nUPDATE ${orders} SET amount = 0;`, 'unsupported.sql');
+    await waitFor("!document.querySelector('.sql-query-toolbar button').disabled");
+    await key('Enter','Enter',13,2);
+    await waitFor("document.querySelector('.sql-workspace .sql-error')?.textContent.includes('Could not import the dump at line')");
+    assert.equal(await evaluate("!!document.querySelector('.sql-grid-row [role=gridcell]')"), false);
+    assert.equal(requests.length,beforeDumpRequests,"the dump and its offline queries stay local");
+    await captureUI("sql-editor-dump-tree",1440,1100);
     await send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:false});
     await sleep(100);
     assert.equal(await evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1"),true,'editor fits a narrow viewport');
     await captureUI('sql-editor-mobile',390,844);
     assert.deepEqual(errors,[]);
-    console.log('PASS: SQL editor connection and credential privacy; Ctrl+Enter selection, tab state, completion, 5000x16 results with '+rendered+' rendered cells, virtual scrolling, exact exports, Unicode, errors, stop/stale-response handling, files and table browsing.');
+    console.log('PASS: SQL editor connection and credential privacy; Ctrl+Enter selection, tab state, completion, 5000x16 results with '+rendered+' rendered cells, virtual scrolling, exact exports, Unicode, errors, cancellation, files, live tree browsing and offline PostgreSQL, SQLite and MySQL dump queries.');
 
   } finally {
     for(const timer of delayed)clearTimeout(timer);
     if (socket) socket.close();
     if (browser) browser.kill();
-    await new Promise(resolve => server.close(resolve));
+    if (server.listening) await new Promise(resolve => server.close(resolve));
   }
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

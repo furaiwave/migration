@@ -1,4 +1,11 @@
-import { Injectable, Logger, BadRequestException } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  BadRequestException,
+  PayloadTooLargeException,
+} from '@nestjs/common';
+import type { ByteSource } from '../file-bytes';
+import { MAX_MIGRATION_BYTES } from '../migration/limits';
 import { memoFormatOf } from '../memo';
 import { cdxFileOf } from '../cdx';
 import { DbfSessionService } from './dbf-session.service';
@@ -15,7 +22,7 @@ import { toFileName, toSessionId } from '../types/dbf-relationship.types';
 
 export interface UploadedDbfFile {
   readonly originalName: string;
-  readonly buffer: Buffer;
+  readonly buffer: ByteSource;
   readonly size: number;
 }
 
@@ -46,6 +53,14 @@ export class DbfService {
     files: UploadedDbfFile[],
     previewRows: number = 20,
   ): ParseMultipleResult {
+    if (
+      files.reduce((size, file) => size + file.buffer.length, 0) >
+      MAX_MIGRATION_BYTES
+    )
+      throw new PayloadTooLargeException(
+        'Uploaded table files exceed the 1 TB limit',
+      );
+
     const dbfFiles = files.filter((f) => /\.dbf$/i.test(f.originalName));
     if (dbfFiles.length === 0)
       throw new BadRequestException('At least one table file is required');
@@ -70,12 +85,23 @@ export class DbfService {
     const indexByBase = new Map<string, IndexSource>();
     for (const f of files) {
       const format = memoFormatOf(f.originalName);
+      if (format && memoByBase.has(baseName(f.originalName)))
+        throw new BadRequestException(
+          'More than one memo file matches ' + f.originalName,
+        );
       if (format)
         memoByBase.set(baseName(f.originalName), {
           fileName: f.originalName.toUpperCase(),
           format,
           buffer: f.buffer,
         });
+      if (
+        cdxFileOf(f.originalName) &&
+        indexByBase.has(baseName(f.originalName))
+      )
+        throw new BadRequestException(
+          'More than one index file matches ' + f.originalName,
+        );
       if (cdxFileOf(f.originalName))
         indexByBase.set(baseName(f.originalName), {
           fileName: f.originalName.toUpperCase(),

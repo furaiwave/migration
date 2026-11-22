@@ -91,6 +91,7 @@ export const graphqlSchemaSource = `
   type MigrationPlan {
     id: ID!
     expiresAt: String!
+    maxBytes: Float
     mode: MigrationMode!
     sourceEngine: DatabaseEngine!
     targetEngine: DatabaseEngine!
@@ -108,6 +109,7 @@ export const graphqlSchemaSource = `
     object: String
     """Counters use Float to support exact integer counts above GraphQL Int's 32-bit range."""
     read: Float!
+    bytesRead: Float
     written: Float!
     skipped: Float!
     startedAt: String!

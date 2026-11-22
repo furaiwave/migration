@@ -42,19 +42,19 @@ class OptionsDto {
   @IsIn(['replace', 'append']) writeMode: 'replace' | 'append' = 'append';
   @IsOptional() @IsBoolean() includeData = true;
   @IsOptional() @IsBoolean() foreignKeys = true;
-  @IsOptional() @IsBoolean() keepDeleted = false;
+  @IsOptional() @IsBoolean() keepDeleted = true;
   @IsOptional() @IsBoolean() indexes = true;
-  @IsOptional() @IsBoolean() emptyStringsAsNull = true;
-  @IsOptional() @IsBoolean() orphansAsNull = true;
+  @IsOptional() @IsBoolean() emptyStringsAsNull = false;
+  @IsOptional() @IsBoolean() orphansAsNull = false;
 }
 class ImportDto extends ConnectionDto {
   @IsIn(['replace', 'append']) writeMode: 'replace' | 'append' = 'append';
   @IsOptional() @IsBoolean() includeData = true;
   @IsOptional() @IsBoolean() foreignKeys = true;
-  @IsOptional() @IsBoolean() keepDeleted = false;
+  @IsOptional() @IsBoolean() keepDeleted = true;
   @IsOptional() @IsBoolean() indexes = true;
-  @IsOptional() @IsBoolean() emptyStringsAsNull = true;
-  @IsOptional() @IsBoolean() orphansAsNull = true;
+  @IsOptional() @IsBoolean() emptyStringsAsNull = false;
+  @IsOptional() @IsBoolean() orphansAsNull = false;
 }
 const dialectOf = (value: string): SqlDialect => {
   if (value !== 'postgres' && value !== 'mssql')

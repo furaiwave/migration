@@ -7,6 +7,7 @@ import { Label } from "./ui/label";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "./ui/table";
 import { cn } from "@/lib/utils";
 import { plural } from "@/lib/plural";
+import { MAX_MIGRATION_BYTES, formatMigrationSize } from "@/lib/migrationSize";
 
 interface FileDropzoneProps {
     readonly isPending: boolean
@@ -27,10 +28,7 @@ const MAX_TABLES = 30
 const baseName = (name: string): string => name.replace(/\.[^.]+$/, '').toUpperCase()
 const extensionOf = (name: string): string => /\.[^.]+$/.exec(name)?.[0].toLowerCase() ?? translate("(no extension)")
 
-function formatSize(bytes: number): string {
-    if (bytes < 1024 * 1024) return translate("{0} KB", [(bytes / 1024).toLocaleString(getLanguage(), { minimumFractionDigits: 1, maximumFractionDigits: 1 })])
-    return translate("{0} MB", [(bytes / 1024 / 1024).toLocaleString(getLanguage(), { minimumFractionDigits: 1, maximumFractionDigits: 1 })])
-}
+const formatSize = (bytes: number) => formatMigrationSize(bytes, getLanguage())
 
 /** Every file in a dropped folder, subfolders included. Plain file drops pass straight through. */
 async function filesFromDrop(dataTransfer: DataTransfer): Promise<File[]> {
@@ -113,6 +111,7 @@ export function FileDropzone({ isPending, errorMessage, onSubmit}: FileDropzoneP
     const sideFiles = toSend.length - tables.length
     const totalSize = toSend.reduce((n, f) => n + f.size, 0)
     const tooMany = tables.length > MAX_TABLES
+    const tooLarge = totalSize > MAX_MIGRATION_BYTES
 
     return (
         <div className="flex flex-col gap-4">
@@ -244,6 +243,11 @@ export function FileDropzone({ isPending, errorMessage, onSubmit}: FileDropzoneP
             {tooMany && (
                 <p className="text-sm text-destructive">{translate("Tables:")} {tables.length} {translate("— maximum")} {MAX_TABLES} {translate("per session. Remove some tables or split the folder.")}</p>
             )}
+            {tooLarge && (
+                <p role="alert" className="text-sm text-destructive">
+                    {translate("Uploaded table files exceed the {0} limit.", [formatSize(MAX_MIGRATION_BYTES)])}
+                </p>
+            )}
             {errorMessage && (
                 <p className="text-sm text-destructive">{errorMessage}</p>
             )}
@@ -262,7 +266,7 @@ export function FileDropzone({ isPending, errorMessage, onSubmit}: FileDropzoneP
                     />
                 </div>
                 <Button
-                    disabled={tables.length === 0 || tooMany || isPending}
+                    disabled={tables.length === 0 || tooMany || tooLarge || isPending}
                     onClick={() => onSubmit(toSend, previewRows)}
                 >
                     { isPending

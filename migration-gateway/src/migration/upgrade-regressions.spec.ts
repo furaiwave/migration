@@ -29,6 +29,7 @@ const column: MigrationColumn = {
 function connection(): jest.Mocked<SqlConnection> {
   return {
     query: jest.fn(async () => []),
+    insert: jest.fn(async () => {}),
     rows: jest.fn(async function* () {}),
     close: jest.fn(async () => {}),
   } as unknown as jest.Mocked<SqlConnection>;
@@ -128,7 +129,11 @@ test('PostgreSQL 15 to 16 plans and executes unusual numeric columns through the
     yield { rounded: '99000', fraction: '0.00999' };
   });
   next.query.mockImplementation(async (query) =>
-    query.includes('server_version') ? [{ version: '16.4' }] : [],
+    query.includes('server_version')
+      ? [{ version: '16.4' }]
+      : query.includes('migration_count')
+        ? [{ migration_count: '1' }]
+        : [],
   );
   const source = new SqlSource(old, { engine: 'postgres', database: 'old' });
   const target = new SqlTarget(next, { engine: 'postgres', database: 'new' });
@@ -180,7 +185,7 @@ test('PostgreSQL 15 to 16 plans and executes unusual numeric columns through the
       written: 1,
       skipped: 0,
     });
-    const insert = next.query.mock.calls.find(([sql]) =>
+    const insert = next.insert.mock.calls.find(([sql]) =>
       sql.startsWith('INSERT'),
     );
     expect(insert?.[1]).toEqual(['99000', '0.00999']);
@@ -237,7 +242,9 @@ test.each([
           };
         },
       ),
-      insertOne: jest.fn<Promise<unknown>, [Row]>(async () => ({})),
+      insertOne: jest.fn<Promise<unknown>, [Row]>(async () => ({
+        acknowledged: true,
+      })),
       rename: jest.fn(async () => ({})),
     };
     const db = {

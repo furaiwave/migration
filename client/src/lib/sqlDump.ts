@@ -1,12 +1,19 @@
 export type DumpColumn = { name: string; type: string; primary: boolean };
-export type DumpTable = { name: string; columns: DumpColumn[] };
+export type DumpTable = { name: string; path: string[]; columns: DumpColumn[] };
 export type DumpLink = { from: string; columns: string[]; to: string; references: string[]; fromMissing?: true; toMissing?: true };
-export type DumpSchema = { tables: DumpTable[]; links: DumpLink[] };
+export type DumpSchema = { dialect: DumpDialect; tables: DumpTable[]; links: DumpLink[] };
 
-type Token = { value: string; kind: "word" | "identifier" | "string" | "symbol" | "body"; raw?: string };
+type Token = { value: string; kind: "word" | "identifier" | "string" | "symbol" | "body"; raw?: string; at?: number };
 type SqlName = { parts: string[]; quoted: boolean[] };
 export type DumpDialect = "postgres" | "mysql" | "sqlite";
-type LexState = { backslashStrings: boolean; mysql: boolean; ansiQuotes: boolean };
+type LexState = { backslashStrings: boolean; mysql: boolean; ansiQuotes: boolean; sqlite?: boolean };
+type DumpStatement = {
+  tokens: Token[];
+  start: number;
+  end: number;
+  directive?: string;
+  copy?: { from: number; stdinEnd: number; dataStart: number; dataEnd: number };
+};
 type Table = { path: SqlName; table: DumpTable; primary: string[] };
 type Key = { from: SqlName; searchPath: string[]; columns: string[] };
 type ForeignKey = Key & { to: SqlName; references: string[] };
@@ -24,15 +31,18 @@ const qualify = (path: SqlName, searchPath: string[]): SqlName =>
     ? { parts: [searchPath[0], ...path.parts], quoted: [true, ...path.quoted] }
     : path;
 
-// Yield only statement headers/DDL; do not retain INSERT rows in memory.
-function* statements(sql: string, state: LexState, retainAll = false): Generator<Token[]> {
+// Keep the original SQL ranges so restore can pass data to the engine without decoding its literals.
+function* scanStatements(sql: string, state: LexState, retainAll = false): Generator<DumpStatement> {
   let tokens: Token[] = [];
   let keep = true;
   let delimiter = ";";
+  let start = -1;
   const lineComment = (at: number) => sql.startsWith("--", at) && (!state.mysql || !sql[at + 2] || /\s/.test(sql[at + 2]));
-  const push = (token: Token) => {
-    if (!tokens.length) keep = retainAll || ["CREATE", "ALTER", "DROP", "COPY", "SET", "SELECT", "USE"].some(value => word(token, value));
-    if (keep || !tokens.length) tokens.push(token);
+  const push = (token: Token, at: number) => {
+    if (!tokens.length) keep = retainAll || ["CREATE", "ALTER", "DROP", "COPY", "SET", "SELECT", "USE"].some(value => word(token, value)) ||
+      (state.mysql && ["INSERT", "LOCK", "UNLOCK", "START"].some(value => word(token, value)));
+    if (keep || !tokens.length) tokens.push({ ...token, at });
+    if (!retainAll && word(tokens[0], "INSERT") && word(token, "VALUES")) keep = false;
   };
   let i = 0;
   while (i < sql.length) {
@@ -41,6 +51,7 @@ function* statements(sql: string, state: LexState, retainAll = false): Generator
     // psql directives are line based, not terminated by a SQL semicolon.
     if (!tokens.length && c === "\\") {
       const end = sql.indexOf("\n", i);
+      yield { tokens: [], start: i, end: end < 0 ? sql.length : end, directive: sql.slice(i, end < 0 ? undefined : end).trim() };
       i = end < 0 ? sql.length : end + 1;
       continue;
     }
@@ -58,7 +69,7 @@ function* statements(sql: string, state: LexState, retainAll = false): Generator
       continue;
     }
     if (sql.startsWith("/*", i)) {
-      const start = i;
+      const comment = i;
       let depth = 1; i += 2;
       while (i < sql.length && depth) {
         if (sql.startsWith("/*", i)) { depth++; i += 2; }
@@ -66,31 +77,45 @@ function* statements(sql: string, state: LexState, retainAll = false): Generator
         else i++;
       }
       if (depth) throw new Error(INCOMPLETE);
-      if (state.mysql && /^\/\*(?:!|M!)/.test(sql.slice(start, start + 4))) {
-        const body = sql.slice(start, i - 2).replace(/^\/\*(?:!|M!)\d*\s*/, "");
-        for (const statement of statements(body, state, true)) statement.forEach(push);
+      if (state.mysql && /^\/\*(?:!|M!)/.test(sql.slice(comment, comment + 4))) {
+        const body = sql.slice(comment, i - 2).replace(/^\/\*(?:!|M!)\d*\s*/, "");
+        if (start < 0) start = comment;
+        for (const statement of statements(body, state, true)) statement.forEach(token => push(token, comment));
       }
       continue;
     }
     if (sql.startsWith(delimiter, i)) {
-      yield tokens;
+      const statement: DumpStatement = { tokens, start, end: i };
       i += delimiter.length;
-      if (word(tokens[0], "COPY") && tokens.some((t, n) => word(t, "FROM") && word(tokens[n + 1], "STDIN"))) {
-        const end = /(?:^|\r?\n)\\\.(?=\r?\n|$)/g;
-        end.lastIndex = i;
-        if (!end.exec(sql)) throw new Error(INCOMPLETE);
-        i = end.lastIndex;
+      if (word(tokens[0], "COPY")) {
+        let depth = 0;
+        const from = tokens.findIndex((token, n) => {
+          if (symbol(token, "(")) depth++;
+          if (symbol(token, ")")) depth--;
+          return depth === 0 && word(token, "FROM") && word(tokens[n + 1], "STDIN");
+        });
+        if (from >= 0) {
+          const dataStart = sql.indexOf("\n", i) + 1;
+          const end = /^\\\.\r?(?=\n|$)/gm;
+          end.lastIndex = dataStart;
+          const terminator = dataStart && end.exec(sql);
+          if (!terminator) throw new Error(INCOMPLETE);
+          statement.copy = { from: tokens[from].at!, stdinEnd: tokens[from + 1].at! + 5, dataStart, dataEnd: terminator.index };
+          i = end.lastIndex;
+        }
       }
-      tokens = []; keep = true; continue;
+      if (tokens.length) yield statement;
+      tokens = []; keep = true; start = -1; continue;
     }
+    if (start < 0) start = i;
     const dollar = !state.mysql && c === "$" ? /^\$(?:[A-Za-z_][A-Za-z_0-9]*)?\$/.exec(sql.slice(i))?.[0] : undefined;
     if (dollar) {
       const end = sql.indexOf(dollar, i + dollar.length);
       if (end < 0) throw new Error(INCOMPLETE);
-      i = end + dollar.length; push({ value: "", kind: "body" }); continue;
+      push({ value: "", kind: "body" }, i); i = end + dollar.length; continue;
     }
-    if (sql.startsWith("[]", i)) { push({ value: "[]", kind: "symbol" }); i += 2; continue; }
-    if (c === "'" || c === '"' || c === String.fromCharCode(96) || c === "[") {
+    if (sql.startsWith("[]", i)) { push({ value: "[]", kind: "symbol" }, i); i += 2; continue; }
+    if (c === "'" || c === '"' || c === String.fromCharCode(96) || (c === "[" && state.sqlite)) {
       const start = i;
       const close = c === "[" ? "]" : c;
       const literal = c === "'" || (c === '"' && state.mysql && !state.ansiQuotes);
@@ -109,17 +134,156 @@ function* statements(sql: string, state: LexState, retainAll = false): Generator
         i++;
       }
       if (!closed) throw new Error(INCOMPLETE);
-      push({ value, kind: literal ? "string" : "identifier", raw: keep ? sql.slice(start, i) : undefined });
+      push({ value, kind: literal ? "string" : "identifier", raw: keep ? sql.slice(start, i) : undefined }, start);
       continue;
     }
-    if ("(),.=;".includes(c)) { push({ value: c, kind: "symbol" }); i++; continue; }
-    const start = i;
+    if ("(),.=;".includes(c)) { push({ value: c, kind: "symbol" }, i); i++; continue; }
+    const tokenStart = i;
     while (i < sql.length && !/[\s(),.=;'"\x60[]/.test(sql[i]) && !(state.mysql && sql[i] === "#") &&
       !lineComment(i) && !sql.startsWith("/*", i) && !sql.startsWith(delimiter, i)) i++;
-    if (i === start) i++;
-    push({ value: sql.slice(start, i), kind: "word" });
+    if (i === tokenStart) i++;
+    push({ value: sql.slice(tokenStart, i), kind: "word" }, tokenStart);
   }
-  if (tokens.length) yield tokens;
+  if (tokens.length) yield { tokens, start, end: i };
+}
+
+function* statements(sql: string, state: LexState, retainAll = false): Generator<Token[]> {
+  for (const statement of scanStatements(sql, state, retainAll)) {
+    if (statement.tokens.length) yield statement.tokens;
+  }
+}
+
+export type RestoreStatement = { sql: string; at: number; data?: string };
+
+export function* postgresDumpStatements(sql: string): Generator<RestoreStatement> {
+  const state: LexState = { backslashStrings: false, mysql: false, ansiQuotes: false };
+  for (const { tokens, start, end, directive, copy } of scanStatements(sql, state)) {
+    if (directive) {
+      if (/^\\(?:un)?restrict\s+\w+$/.test(directive)) continue;
+      throw new Error("Export a plain SQL dump for one PostgreSQL database without psql commands.");
+    }
+    const [first, second] = tokens;
+    // The temporary database has its own roles. These commands don't affect the imported records.
+    if (word(first, "GRANT") || word(first, "REVOKE") ||
+        (word(first, "ALTER") && word(second, "DEFAULT") && word(tokens[2], "PRIVILEGES")) ||
+        (word(first, "ALTER") && tokens.some((token, i) => word(token, "OWNER") && word(tokens[i + 1], "TO"))) ||
+        (word(first, "SET") && word(second, "SESSION") && word(tokens[2], "AUTHORIZATION"))) continue;
+    if (word(first, "SET")) {
+      const index = word(second, "SESSION") || word(second, "LOCAL") ? 2 : 1;
+      if (word(tokens[index], "STANDARD_CONFORMING_STRINGS")) {
+        state.backslashStrings = /^(?:off|false|no|0)$/i.test(tokens[index + 2]?.value ?? "");
+      }
+      if (word(tokens[index], "CLIENT_ENCODING") && !/^utf-?8$/i.test(tokens[index + 2]?.value ?? "")) {
+        throw new Error("Export the SQL dump as UTF-8 and try again.");
+      }
+    }
+    if (copy) {
+      if (sql.slice(end + 1, copy.dataStart).trim()) throw new Error(INCOMPLETE);
+      yield {
+        sql: sql.slice(start, copy.from) + "FROM '/dev/blob'" + sql.slice(copy.stdinEnd, end),
+        at: start,
+        data: sql.slice(copy.dataStart, copy.dataEnd),
+      };
+    } else if (word(first, "CREATE") && word(second, "SCHEMA") && tokens.length === 3 && identifier(tokens[2]) && identifierValue(tokens[2], "postgres") === "public") {
+      yield { sql: "CREATE SCHEMA IF NOT EXISTS public", at: start };
+    } else {
+      yield { sql: sql.slice(start, end), at: start };
+    }
+  }
+}
+
+type MysqlDumpCommand =
+  | { type: "schema" | "use"; namespace: string; at: number }
+  | { type: "transaction"; sql: "BEGIN" | "COMMIT"; at: number }
+  | { type: "table"; table: DumpTable; at: number }
+  | { type: "drop"; path: string[]; at: number }
+  | { type: "insert"; path: string[]; columns: string[]; at: number; values: string; backslashStrings: boolean; ansiQuotes: boolean };
+
+export function* mysqlDumpCommands(sql: string): Generator<MysqlDumpCommand> {
+  const state: LexState = { backslashStrings: true, mysql: true, ansiQuotes: false };
+  const savedModes = new Map<string, Pick<LexState, "backslashStrings" | "ansiQuotes">>();
+  const isSqlMode = /^(?:@@(?:(?:SESSION|LOCAL|GLOBAL)\.)?)?SQL_MODE$/i;
+  let namespace = "public";
+  for (const { tokens, start: at, end, directive } of scanStatements(sql, state)) {
+    const [first, second, third] = tokens;
+    const resolve = (path: SqlName) => path.parts.length === 1 ? [namespace, ...path.parts] : path.parts;
+    try {
+      if (directive) throw new Error("Export MySQL tables with CREATE TABLE and INSERT INTO statements.");
+      if (word(first, "SET")) {
+        if (word(second, "NAMES") && !/^utf8(?:mb[34])?$/i.test(third?.value ?? "")) {
+          throw new Error("Export the SQL dump as UTF-8 and try again.");
+        }
+        const settings = word(second, "SESSION") || word(second, "LOCAL") || word(second, "GLOBAL") ? 2 : 1;
+        for (const assignment of parts(tokens.slice(settings))) {
+          const equal = assignment.findIndex(token => symbol(token, "="));
+          if (equal < 0) continue;
+          const setting = assignment.slice(0, equal).map(token => token.value).join("").toUpperCase();
+          const terms = assignment.slice(equal + 1);
+          const value = terms.map(token => token.value).join("").toUpperCase();
+          if (/^@[^@]/.test(setting) && isSqlMode.test(value)) savedModes.set(setting, { ...state });
+          if (!isSqlMode.test(setting)) continue;
+          if (terms.length === 1 && terms[0].kind === "string") {
+            const modes = value.split(",").map(mode => mode.trim());
+            state.backslashStrings = !modes.includes("NO_BACKSLASH_ESCAPES");
+            state.ansiQuotes = modes.includes("ANSI_QUOTES") || modes.includes("ANSI");
+          } else if (savedModes.has(value)) {
+            Object.assign(state, savedModes.get(value));
+          } else if (value === "CONCAT_WS(,,STRICT_ALL_TABLES,NULLIF(REPLACE(@@SESSION.SQL_MODE,NO_BACKSLASH_ESCAPES,),))") {
+            // Data Migrator's SQL export removes NO_BACKSLASH_ESCAPES for the inserted values.
+            state.backslashStrings = true;
+          } else {
+            throw new Error("Export the MySQL dump with a literal SQL mode.");
+          }
+        }
+      } else if (word(first, "CREATE") && (word(second, "DATABASE") || word(second, "SCHEMA"))) {
+        const start = word(third, "IF") ? 5 : 2;
+        const [path] = name(tokens, start, "mysql");
+        yield { type: "schema", namespace: path.parts[0], at };
+      } else if (word(first, "USE")) {
+        namespace = name(tokens, 1, "mysql")[0].parts[0];
+        yield { type: "use", namespace, at };
+      } else if (word(first, "CREATE") && word(second, "TABLE")) {
+        if (tokens.some(token => word(token, "GENERATED") || word(token, "VIRTUAL") || word(token, "STORED"))) {
+          throw new Error("Generated MySQL columns require an export with their stored values.");
+        }
+        const source = sql.slice(at, end);
+        const prefix = `SET SQL_MODE = '${[!state.backslashStrings && "NO_BACKSLASH_ESCAPES", state.ansiQuotes && "ANSI_QUOTES"].filter(Boolean).join(",")}';\n`;
+        const table = parseSqlDump(prefix + source, "mysql").tables[0];
+        if (!table) throw new Error("Export MySQL tables with explicit column definitions.");
+        yield { type: "table", table: { ...table, path: resolve({ parts: table.path, quoted: [] }) }, at };
+      } else if (word(first, "DROP") && word(second, "TABLE")) {
+        const start = word(third, "IF") && word(tokens[3], "EXISTS") ? 4 : 2;
+        const [path, next] = name(tokens, start, "mysql");
+        if (next !== tokens.length) throw new Error("Use a separate DROP TABLE statement per table.");
+        yield { type: "drop", path: resolve(path), at };
+      } else if (word(first, "INSERT") && word(second, "INTO")) {
+        const [path, next] = name(tokens, 2, "mysql");
+        const [, valueIndex] = group(tokens, next);
+        const fields = columns(tokens, next, "mysql");
+        const values = tokens[valueIndex];
+        if (!word(values, "VALUES")) throw new Error("Export MySQL rows as INSERT INTO ... VALUES.");
+        yield { type: "insert", path: resolve(path), columns: fields, at, values: sql.slice(values.at! + values.value.length, end), backslashStrings: state.backslashStrings, ansiQuotes: state.ansiQuotes };
+      } else if ((word(first, "LOCK") || word(first, "UNLOCK")) && word(second, "TABLES")) {
+        continue;
+      } else if (word(first, "BEGIN") || (word(first, "START") && word(second, "TRANSACTION"))) {
+        yield { type: "transaction", sql: "BEGIN", at };
+      } else if (word(first, "COMMIT")) {
+        yield { type: "transaction", sql: "COMMIT", at };
+      } else if (word(first, "ALTER") && word(second, "TABLE")) {
+        const [, next] = name(tokens, 2, "mysql");
+        const tail = tokens.slice(next);
+        const toggle = tail.length === 2 && (word(tail[0], "ENABLE") || word(tail[0], "DISABLE")) && word(tail[1], "KEYS");
+        const foreignKey = word(tail[0], "ADD") && (word(tail[1], "FOREIGN") || (word(tail[1], "CONSTRAINT") && word(tail[3], "FOREIGN")));
+        if (toggle || (foreignKey && parts(tail).length === 1)) continue;
+        throw new Error("Export MySQL tables and their current data instead of schema changes.");
+      } else {
+        throw new Error("Export MySQL tables with CREATE TABLE and INSERT INTO statements.");
+      }
+    } catch (error) {
+      const line = sql.slice(0, at).split("\n").length;
+      throw new DumpImportError(line, error);
+    }
+  }
 }
 
 function name(tokens: Token[], start: number, dialect: DumpDialect): [SqlName, number] {
@@ -174,6 +338,14 @@ function tableConstraint(tokens: Token[]): boolean {
 }
 
 export const BINARY_DUMP_MESSAGE = "Use a plain-text SQL dump. Binary and compressed dumps must be exported to SQL first.";
+export const SQL_DUMP_MAX_BYTES = 50 * 1024 * 1024;
+export const SQL_DUMP_TOO_LARGE = "The SQL dump exceeds the 50 MB limit. Export the schema without data.";
+
+export class DumpImportError extends Error {
+  constructor(readonly line: number, cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+  }
+}
 
 export function isBinarySqlDump(bytes: Uint8Array): boolean {
   const signatures = [
@@ -183,6 +355,17 @@ export function isBinarySqlDump(bytes: Uint8Array): boolean {
     [0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c], // 7zip
   ];
   return bytes.includes(0) || signatures.some(signature => signature.every((value, i) => bytes[i] === value));
+}
+
+export async function readSqlDump(file: Blob): Promise<string> {
+  if (file.size > SQL_DUMP_MAX_BYTES) throw new Error(SQL_DUMP_TOO_LARGE);
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  if (isBinarySqlDump(bytes)) throw new Error(BINARY_DUMP_MESSAGE);
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    throw new Error("The SQL dump is not valid UTF-8. Export it as UTF-8 and try again.");
+  }
 }
 
 function detectDialect(sql: string): DumpDialect {
@@ -205,7 +388,7 @@ export function parseSqlDump(sql: string, dialect: DumpDialect = detectDialect(s
   let searchPath = [...defaultSearchPath];
   let explicitSearchPath = false;
   let sawTable = false;
-  const state: LexState = { backslashStrings: dialect === "mysql", mysql: dialect === "mysql", ansiQuotes: false };
+  const state: LexState = { backslashStrings: dialect === "mysql", mysql: dialect === "mysql", ansiQuotes: false, sqlite: dialect === "sqlite" };
 
   const resolve = (path: SqlName, namespaces: string[]): Table | undefined => {
     const candidates = path.parts.length > 1 || (!namespaces.length && dialect !== "postgres")
@@ -326,7 +509,7 @@ export function parseSqlDump(sql: string, dialect: DumpDialect = detectDialect(s
       if (ifNotExists && tables.has(key(path))) continue;
       const [body] = group(tokens, next);
       discardKeys(path);
-      const table: Table = { path, table: { name: display(explicitSearchPath ? path : raw), columns: [] }, primary: [] };
+      const table: Table = { path, table: { name: display(explicitSearchPath ? path : raw), path: path.parts, columns: [] }, primary: [] };
       tables.set(key(path), table);
       for (const part of parts(body)) {
         if (!part.length) continue;
@@ -384,5 +567,5 @@ export function parseSqlDump(sql: string, dialect: DumpDialect = detectDialect(s
       ...(!to ? { toMissing: true as const } : {}),
     };
   });
-  return { tables: [...tables.values()].map(value => value.table), links };
+  return { dialect, tables: [...tables.values()].map(value => value.table), links };
 }

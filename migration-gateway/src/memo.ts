@@ -1,3 +1,4 @@
+import { readBytes, readChunks, type ByteSource } from './file-bytes';
 /**
  * Readers for the side files that hold memo field contents.
  *
@@ -34,51 +35,64 @@ export function memoFormatOf(fileName: string): MemoFormat | null {
   return null;
 }
 
-export function openMemo(buffer: Buffer, format: MemoFormat): MemoReader {
-  if (buffer.length < 512)
+export function openMemo(source: ByteSource, format: MemoFormat): MemoReader {
+  if (source.length < 512)
     throw new Error(
-      `Memo file is too small: ${buffer.length} ${plural(buffer.length, 'byte', 'bytes')}`,
+      `Memo file is too small: ${source.length} ${plural(source.length, 'byte', 'bytes')}`,
     );
-  return format === 'fpt' ? openFpt(buffer) : openDbt(buffer);
+  return format === 'fpt' ? openFpt(source) : openDbt(source);
 }
 
-function openFpt(buffer: Buffer): MemoReader {
-  const blockSize = buffer.readUInt16BE(6) || DBT_DEFAULT_BLOCK;
+// A memo is decoded as one destination value. Fail explicitly above this bound.
+const MAX_MEMO_BYTES = 64 * 1024 * 1024;
+
+function memoBytes(source: ByteSource, start: number, length: number): Buffer {
+  if (length > MAX_MEMO_BYTES)
+    throw new Error('A single memo exceeds the 64 MiB value limit');
+  return readBytes(source, start, length);
+}
+
+function openFpt(source: ByteSource): MemoReader {
+  const blockSize =
+    readBytes(source, 6, 2).readUInt16BE(0) || DBT_DEFAULT_BLOCK;
   return {
     format: 'fpt',
     read(block) {
       const start = block * blockSize;
-      if (block <= 0 || start + 8 > buffer.length) return null;
-      const length = buffer.readUInt32BE(start + 4);
-      return buffer.subarray(
-        start + 8,
-        Math.min(buffer.length, start + 8 + length),
-      );
+      if (block <= 0 || start + 8 > source.length) return null;
+      const length = readBytes(source, start + 4, 4).readUInt32BE(0);
+      return memoBytes(source, start + 8, length);
     },
   };
 }
 
-function openDbt(buffer: Buffer): MemoReader {
-  const declared = buffer.readUInt16LE(20);
+function openDbt(source: ByteSource): MemoReader {
+  const declared = readBytes(source, 20, 2).readUInt16LE(0);
   const blockSize =
     declared > 0 && declared % 64 === 0 ? declared : DBT_DEFAULT_BLOCK;
   return {
     format: 'dbt',
     read(block) {
       const start = block * blockSize;
-      if (block <= 0 || start >= buffer.length) return null;
-      if (
-        start + 8 <= buffer.length &&
-        buffer.readUInt32LE(start) === DBT4_SIGNATURE
-      ) {
-        const length = buffer.readUInt32LE(start + 4);
-        return buffer.subarray(
-          start + 8,
-          Math.min(buffer.length, start + Math.max(8, length)),
-        );
+      if (block <= 0 || start >= source.length) return null;
+      if (start + 8 <= source.length) {
+        const header = readBytes(source, start, 8);
+        if (header.readUInt32LE(0) === DBT4_SIGNATURE) {
+          const length = header.readUInt32LE(4);
+          if (length < 8) throw new Error('Invalid DBT memo length');
+          return memoBytes(source, start + 8, length - 8);
+        }
       }
-      const end = buffer.indexOf(MEMO_TERMINATOR, start);
-      return buffer.subarray(start, end === -1 ? buffer.length : end);
+      const available = Math.min(source.length - start, MAX_MEMO_BYTES + 1);
+      let used = 0;
+      for (const chunk of readChunks(source, start, available, 64 * 1024)) {
+        const end = chunk.indexOf(MEMO_TERMINATOR);
+        if (end >= 0) return memoBytes(source, start, used + end);
+        used += chunk.length;
+      }
+      throw new Error(
+        'DBT memo is incomplete or exceeds the 64 MiB value limit',
+      );
     },
   };
 }
@@ -90,15 +104,9 @@ export function memoBlockOf(slice: Buffer): number {
   return Number.isInteger(n) && n > 0 ? n : 0;
 }
 
-/** Memo text without the padding FoxPro/dBASE leave at the end. */
+/** The memo reader has already removed the file-format delimiter. */
 export function decodeMemoText(decoder: TextDecoderLike, data: Buffer): string {
-  return (
-    decoder
-      .decode(data)
-      // eslint-disable-next-line no-control-regex -- NUL and SUB are DBF memo padding bytes.
-      .replace(/[\0\x1a]+$/, '')
-      .trimEnd()
-  );
+  return decoder.decode(data);
 }
 
 /** Field types whose record bytes are a memo pointer. 'B' is one only outside Visual FoxPro. */

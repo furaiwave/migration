@@ -191,7 +191,7 @@ test('English context keys preserve Ukrainian count forms without exposing conte
 
 test('SQL dump messages retain Unicode in every supported language', () => {
   const keys = new Set();
-  for (const file of ['src/components/SqlDumpPanel.tsx', 'src/lib/sqlDump.ts', 'src/lib/sqlDump.worker.ts']) {
+  for (const file of ['src/components/SqlDumpPanel.tsx', 'src/lib/sqlDump.ts', 'src/lib/sqlDump.worker.ts', 'src/lib/sqlDumpQuery.ts']) {
     const source = ts.createSourceFile(file, readFileSync(path.join(root, file), 'utf8'), ts.ScriptTarget.Latest, true);
     const visit = node => {
       if (ts.isStringLiteral(node) && Object.hasOwn(catalog, node.text)) keys.add(node.text);

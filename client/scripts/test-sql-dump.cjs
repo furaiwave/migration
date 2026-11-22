@@ -6,7 +6,7 @@ const vm = require('node:vm');
 const ts = require('typescript');
 const compiled = ts.transpileModule(readFileSync(path.join(__dirname, '../src/lib/sqlDump.ts'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 } }).outputText;
 const copy = { exports: {} };
-vm.runInNewContext(compiled, { module: copy, exports: copy.exports });
+vm.runInNewContext(compiled, { module: copy, exports: copy.exports, Error, TextDecoder });
 const parse = sql => JSON.parse(JSON.stringify(copy.exports.parseSqlDump(sql)));
 
 test('MySQL quoted identifiers, decimal types and composite keys', () => {
@@ -28,6 +28,15 @@ test('SQLite inline foreign keys and self references', () => {
 test('comments, string literals, function bodies and COPY rows cannot create tables', () => {
   const s = parse("-- CREATE TABLE fake (id int);\n/* CREATE TABLE fake2 (id int); */\nCREATE FUNCTION f() RETURNS void AS $body$ CREATE TABLE fake3(id int); $body$ LANGUAGE sql;\nCREATE TABLE real (id int, value text DEFAULT 'a; CREATE TABLE fake4 (id int);');\nCOPY real FROM stdin;\n1\tvalue; CREATE TABLE fake5 (id int);\n\\.\nCREATE TABLE after_copy (id int);");
   assert.deepEqual(s.tables.map(t => t.name), ['real','after_copy']);
+});
+test('restore rewrites COPY without changing rows, and preserves routine bodies', () => {
+  const sql = "\\restrict token\r\nCREATE TABLE t(x text);\r\nCOPY t FROM STDIN;\r\n\\N\r\nquote';and\\\\slash\r\n\\.\r\nALTER TABLE t OWNER TO unavailable;\r\nDO $$ BEGIN PERFORM 1; END $$;\r\n\\unrestrict token\r\n";
+  const statements = Array.from(copy.exports.postgresDumpStatements(sql));
+  assert.equal(statements.length, 3);
+  assert.equal(statements[1].sql, "COPY t FROM '/dev/blob'");
+  assert.equal(statements[1].data, "\\N\r\nquote';and\\\\slash\r\n");
+  assert.equal(statements[2].sql, 'DO $$ BEGIN PERFORM 1; END $$');
+  assert.throws(() => Array.from(copy.exports.postgresDumpStatements('\\connect other')), /one PostgreSQL database/);
 });
 test('unresolved references are preserved and multiple ALTER additions work', () => {
   const s = parse('CREATE TABLE c (x int, y int); ALTER TABLE c ADD CONSTRAINT a FOREIGN KEY (x) REFERENCES missing(id), ADD CONSTRAINT b FOREIGN KEY (y) REFERENCES other(id);');
@@ -126,7 +135,7 @@ async function readInWorker(file) {
   const compiledWorker = ts.transpileModule(workerSource, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText;
   let result;
   const self = { postMessage: value => { result = JSON.parse(JSON.stringify(value)); } };
-  vm.runInNewContext(compiledWorker, { exports: {}, require: () => copy.exports, self, TextDecoder });
+  vm.runInNewContext(compiledWorker, { exports: {}, require: () => copy.exports, self, Error, TextDecoder });
   await self.onmessage({ data: file });
   return result;
 }
@@ -237,7 +246,7 @@ test('DROP CASCADE removes incoming constraints and an empty final schema is val
   assert.deepEqual(s.tables.map(table => table.name), ['child']);
   assert.deepEqual(s.links, []);
   const empty = parse('CREATE TABLE t(id int); DROP TABLE t;');
-  assert.deepEqual(empty, {tables:[], links:[]});
+  assert.deepEqual(empty, {dialect:"postgres", tables:[], links:[]});
 });
 test('worker accepts an explicit format for SQL without dump headers', async () => {
   const sql = 'CREATE TABLE "Parent"("ID" int PRIMARY KEY); CREATE TABLE child(p int REFERENCES "parent"("id"));';
@@ -247,4 +256,12 @@ test('worker accepts an explicit format for SQL without dump headers', async () 
   assert.equal(sqlite.schema.links[0].to, 'Parent');
   assert.equal(sqlite.schema.links[0].toMissing, undefined);
   assert.deepEqual(sqlite.schema.links[0].references, ['ID']);
+});
+
+test('dump structure exposes the dialect and exact unescaped identifiers for editor queries', () => {
+  const schema = parse('-- PostgreSQL database dump\nCREATE TABLE "Sales.EU"."Order.lines"("signed.""id" bigint);');
+  assert.equal(schema.dialect, 'postgres');
+  assert.deepEqual(schema.tables[0].path, ['Sales.EU', 'Order.lines']);
+  assert.equal(schema.tables[0].columns[0].name, 'signed."id');
+  assert.deepEqual(parse("PRAGMA foreign_keys=ON; CREATE TABLE nested(id integer);").tables[0].path, ["main", "nested"]);
 });
