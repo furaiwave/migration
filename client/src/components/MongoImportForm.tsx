@@ -1,3 +1,4 @@
+import {useSessionState,useHasSessionDraft} from '@/state/hooks';
 import { useFileImportRecovery } from '@/hooks/useFileImportRecovery';
 import { useImportActivity } from '@/lib/importActivity';
 import { mergeImportStatus } from "@/lib/importStatus";
@@ -38,10 +39,10 @@ interface MongoImportFormProps {
 }
 
 export function MongoImportForm({ sessionId, options, databaseValid, blockingIssues }: MongoImportFormProps) {
-    const [uri, setUri] = useState(DEFAULT_URI)
+    const [uri, setUri] = useSessionState(`files.import.${sessionId}.mongo.uri`, DEFAULT_URI)
     const test = useMongoTestConnection()
     const runImport = useMongoImport()
-    const [job, setJob] = useState<MongoImportStatus | null>(null)
+    const [job, setJob] = useSessionState<MongoImportStatus | null>(`runtime.files.${sessionId}.mongo.job`, null)
     const [pollError, setPollError] = useState<Error | null>(null)
     const [cancelling, setCancelling] = useState(false)
     const running = job?.state === 'running'
@@ -72,12 +73,12 @@ export function MongoImportForm({ sessionId, options, databaseValid, blockingIss
                 });
         }, POLL_MS);
         return () => { active = false; clearTimeout(timer); };
-    }, [job]);
+    }, [job, setJob]);
 
     const database = options.database ?? ''
     const uriValid = URI_PATTERN.test(uri.trim())
     const busy = recovery.restoring || test.isPending || runImport.isPending || running
-    useNativeSelection('mongo', (server) => { setUri('mongodb://' + (server.host.includes(':') ? '[' + server.host + ']' : server.host) + ':' + server.port); test.reset(); }, busy)
+    useNativeSelection('mongo', (server) => { setUri('mongodb://' + (server.host.includes(':') ? '[' + server.host + ']' : server.host) + ':' + server.port); test.reset(); }, busy, useHasSessionDraft(`files.import.${sessionId}.mongo.uri`))
     const databaseExists = test.state.status === 'success' && test.state.data.databases.includes(database)
     // A user limited to one database cannot list them; then nothing is known either way.
     const databasesListed = test.state.status === 'success' && test.state.data.databases.length > 0

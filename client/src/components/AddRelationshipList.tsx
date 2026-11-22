@@ -1,5 +1,6 @@
+import {useSessionState} from '@/state/hooks';
 import { translate } from "@/i18n";
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 import { Plus, Loader2 } from "lucide-react";
 import { Button } from "./ui/button";
 import type {
@@ -29,8 +30,8 @@ export function AddRelationshipForm({
   errorMessage,
   onAdd,
 }: AddRelationshipFormProps) {
-  const [source, setSource] = useState<Endpoint>(EMPTY);
-  const [target, setTarget] = useState<Endpoint>(EMPTY);
+  const [source, setSource] = useSessionState<Endpoint>('files.relationships.newSource', EMPTY);
+  const [target, setTarget] = useSessionState<Endpoint>('files.relationships.newTarget', EMPTY);
   const fieldsOf = useMemo(
     () =>
       new Map<string, readonly string[]>(

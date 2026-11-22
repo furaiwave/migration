@@ -107,3 +107,7 @@ For the complete browser scenario, run node client/scripts/smoke-i18n.cjs after 
 ## Redis
 
 Redis is included in the engine list, with redis-server/valkey-server discovery and local port checks for 6379/6380. The Rust driver supports redis:// and rediss://, ACL/password authentication, database indexes, PING and optional INFO server. The catalog returns the selected index without scanning keys; the SQL inspector does not apply to Redis. source transfer runs in the server service using the official node-redis client. See [REDIS_IMPORT.md](REDIS_IMPORT.md).
+
+## Integrity, schema comparison, reconciliation, export and quality
+
+The Rust connector now includes the five data tools described in [DATA_TOOLS.md](DATA_TOOLS.md). Commands are `tools` with a gateway-owned manifest path and `schemaCompare` with two in-memory connection objects. The gateway streams source rows to temporary datasets; the Rust modules perform validation, exact normalization, disk indexing, comparisons and CSV/Parquet writing. Schema SQL is a review-only preview.

@@ -1,3 +1,4 @@
+import {useSessionState} from '@/state/hooks';
 import { translate } from '@/i18n';
 import { useEffect, useState } from "react";
 import { Download, Loader2 } from "lucide-react";
@@ -66,7 +67,7 @@ interface MysqlExportPanelProps {
 }
 
 export function MysqlExportPanel({ sessionId, graph }: MysqlExportPanelProps) {
-    const [options, setOptions] = useState<MysqlExportOptions>(DEFAULT_OPTIONS)
+    const [options, setOptions] = useSessionState<MysqlExportOptions>(`files.import.${sessionId}.mysql.options`, DEFAULT_OPTIONS)
     const { mutate: loadPlan, state: planState } = useMysqlPlan()
     const dump = useMysqlDump()
     // The last plan stays on screen while the next one is built, so editing does not make the tables jump.

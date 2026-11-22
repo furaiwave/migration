@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
+import { useSessionState } from "@/state/hooks";
+import { useCallback, useEffect } from "react";
 import { hasActiveImport } from "@/lib/importActivity";
 import {
   initialWorkspaceNavigation,
@@ -9,7 +10,10 @@ import {
 } from "@/lib/workspaceNavigation";
 
 export function useWorkspaceNavigation(locked: boolean) {
-  const [state, setState] = useState(initialWorkspaceNavigation);
+  const [state, setState] = useSessionState(
+    "runtime.navigation",
+    initialWorkspaceNavigation,
+  );
   const apply = useCallback(
     (page: WorkspacePage, history: "push" | "replace" | "none") => {
       if (page === "transfer" || page === "upgrade") rememberDatabaseMode(page);
@@ -17,6 +21,8 @@ export function useWorkspaceNavigation(locked: boolean) {
         page,
         editorOpened: current.editorOpened || page === "editor",
         dumpOpened: current.dumpOpened || page === "dump",
+        graphqlOpened: current.graphqlOpened || page === "graphql",
+        toolsOpened: current.toolsOpened || page === "tools",
         databaseMode:
           page === "transfer" || page === "upgrade"
             ? page
@@ -41,7 +47,7 @@ export function useWorkspaceNavigation(locked: boolean) {
         if (changedPage) window.scrollTo(0, 0);
       }
     },
-    [],
+    [setState],
   );
   const navigate = useCallback(
     (page: WorkspacePage) => {

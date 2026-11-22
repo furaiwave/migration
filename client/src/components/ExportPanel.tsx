@@ -1,3 +1,4 @@
+import {useSessionState,useHasSessionDraft} from '@/state/hooks';
 import { fileImportEngines } from '@/lib/fileImportJobs';
 import { RedisImportPanel } from './RedisImportPanel';
 import { activateNativeEngine, getNativeTarget, subscribeNativeTarget } from '@/lib/nativeTarget';
@@ -40,9 +41,15 @@ interface ExportPanelProps {
 }
 
 export function ExportPanel({ sessionId, graph }: ExportPanelProps) {
-    const [target, setTarget] = useState<Target>(() => savedTarget(sessionId))
+    const hasDraft=useHasSessionDraft("files.exportTarget");
+    const [restoredTarget] = useState(() => fileImportEngines(sessionId).at(-1));
+    const [target, setTarget] = useSessionState<Target>('files.exportTarget', () => savedTarget(sessionId))
     // A panel once opened stays mounted, so switching back keeps its edits and connection.
     const [opened, setOpened] = useState<ReadonlySet<Target>>(() => new Set([target, ...fileImportEngines(sessionId)]))
+
+    useEffect(() => {
+        if (restoredTarget) setTarget(restoredTarget);
+    }, [restoredTarget, setTarget]);
 
     const choose = (next: Target) => {
         activateNativeEngine(next);
@@ -57,8 +64,8 @@ export function ExportPanel({ sessionId, graph }: ExportPanelProps) {
             const next = getNativeTarget().active;
             if (next) { setTarget(next); setOpened(s => new Set(s).add(next)); }
         };
-        update(); return subscribeNativeTarget(update);
-    }, [sessionId]);
+        if(!hasDraft) update(); return subscribeNativeTarget(update);
+    }, [sessionId,hasDraft,setTarget]);
 
     return (
         <section className="flex flex-col gap-4">

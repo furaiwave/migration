@@ -1,3 +1,4 @@
+import {useSessionState} from '@/state/hooks';
 import { translate } from '@/i18n';
 import { useEffect, useState } from "react";
 import { Download, Loader2 } from "lucide-react";
@@ -66,7 +67,7 @@ interface MongoExportPanelProps {
 }
 
 export function MongoExportPanel({ sessionId, graph }: MongoExportPanelProps) {
-    const [options, setOptions] = useState<MysqlExportOptions>(DEFAULT_OPTIONS)
+    const [options, setOptions] = useSessionState<MysqlExportOptions>(`files.import.${sessionId}.mongo.options`, DEFAULT_OPTIONS)
     const { mutate: loadPlan, state: planState } = useMongoPlan()
     const script = useMongoScript()
     // The last plan stays on screen while the next one is built, so editing does not make the tables jump.

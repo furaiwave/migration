@@ -1,6 +1,6 @@
 # Native database connector
 
-Rust sidecar for local database discovery and authenticated, read-only connection checks. Electron ships the compiled executable alongside its resources; NestJS sends one JSON request over stdin and reads one JSON response from stdout. Passwords and URIs are never passed in command arguments, written to disk or included in error messages.
+Rust sidecar for local database discovery, connection diagnostics, explicitly submitted SQL and native data tools. Electron ships the compiled executable alongside its resources; NestJS sends one JSON request over stdin and reads one JSON response from stdout. Passwords and URIs are never passed in command arguments, written to disk or included in error messages.
 
 Build and test:
 
@@ -24,3 +24,5 @@ Drivers: [mysql_async](https://docs.rs/mysql_async/0.36.2/mysql_async/), [tokio-
 The inspect command reads database structure without reading table rows or MongoDB documents. Metadata reports can be downloaded from each import form. Limits and examples: [RUST_FEATURES.md](../../RUST_FEATURES.md).
 
 Redis supports redis:// and rediss:// URIs, ACL authentication, database indexes, PING and optional INFO server. Discovery includes redis-server/valkey-server and ports 6379/6380; the catalog reports the selected database index. SQL structure inspection is not supported for Redis. See [REDIS_IMPORT.md](../../REDIS_IMPORT.md) for the import format.
+
+Integrity checks, schema comparison, key-based reconciliation, CSV/Parquet export and quality rules are implemented in `src/tools`. See [DATA_TOOLS.md](../../DATA_TOOLS.md) for UI, protocols, resource limits and exact-value semantics.

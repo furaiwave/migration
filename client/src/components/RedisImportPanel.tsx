@@ -1,3 +1,4 @@
+import {useSessionState,useHasSessionDraft} from '@/state/hooks';
 import { useFileImportRecovery } from '@/hooks/useFileImportRecovery';
 import { trackStartedFileImport } from '@/lib/fileImportJobs';
 import { useImportActivity } from '@/lib/importActivity';
@@ -55,8 +56,8 @@ export function RedisImportPanel({
   sessionId: string;
   graph: DbfRelationshipGraph;
 }) {
-  const [uri, setUri] = useState("redis://localhost:6379/0");
-  const [options, setOptions] = useState<RedisOptions>({
+  const [uri, setUri] = useSessionState(`files.import.${sessionId}.redis.uri`, "redis://localhost:6379/0");
+  const [options, setOptions] = useSessionState<RedisOptions>(`files.import.${sessionId}.redis.options`, {
     prefix: "data",
     writeMode: "new",
     ttlSeconds: 0,
@@ -71,7 +72,7 @@ export function RedisImportPanel({
     graph: DbfRelationshipGraph;
     data: RedisPlan;
   } | null>(null);
-  const [job, setJob] = useState<RedisImportStatus | null>(null);
+  const [job, setJob] = useSessionState<RedisImportStatus | null>(`runtime.files.${sessionId}.redis.job`, null);
   const [pollError, setPollError] = useState<unknown>(null);
   const [cancelling, setCancelling] = useState(false);
   const recovery = useFileImportRecovery({
@@ -96,6 +97,7 @@ export function RedisImportPanel({
       test.reset();
     },
     !!busy,
+    useHasSessionDraft(`files.import.${sessionId}.redis.uri`),
   );
   const key = JSON.stringify([sessionId, options]);
   const valid =
@@ -152,7 +154,7 @@ export function RedisImportPanel({
       active = false;
       clearTimeout(timer);
     };
-  }, [job]);
+  }, [job, setJob]);
   const current =
     plan?.key === key &&
     plan.graph === graph &&

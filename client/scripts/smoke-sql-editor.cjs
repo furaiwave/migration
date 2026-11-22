@@ -333,6 +333,20 @@ async function main() {
     await key('Enter','Enter',13,2);
     await expectCell('2');
 
+    // Restored dump bytes remain executable locally, but reload never repeats SQL.
+    await setSql('SELECT * FROM "order.lines";');
+    await waitFor("!!document.querySelector('[data-session-save=saved]')");
+    await send('Page.reload', {ignoreCache:true});
+    await waitFor("document.querySelector('.sql-workspace-heading p')?.textContent==='mysql.sql' && document.querySelector('.cm-content')?.innerText.includes('SELECT * FROM') && !document.querySelector('.sql-query-toolbar button').disabled");
+    assert.equal(await evaluate("!!document.querySelector('.sql-grid-row [role=gridcell]')"), false, 'reload restores drafts without replaying queries or persisting SQL results');
+    assert.equal(queryCount(), beforeDumpQueries);
+    await evaluate("document.querySelector('.cm-content').focus()");
+    await key('Enter','Enter',13,2);
+    await expectCell('18446744073709551615');
+    await expectCell('123456789012345678901.12345');
+    await expectCell('line\nO\'Brien');
+    await expectCell('\\x0a00fe');
+
     await attach('.sql-dump-controls input[type=file]', mysql + `\nUPDATE ${orders} SET amount = 0;`, 'unsupported.sql');
     await waitFor("!document.querySelector('.sql-query-toolbar button').disabled");
     await key('Enter','Enter',13,2);

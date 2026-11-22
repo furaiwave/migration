@@ -1,3 +1,4 @@
+import { useSessionState } from "@/state/hooks";
 import { useMemo, useCallback, useEffect, useRef, useState } from "react";
 import {
   Check,
@@ -113,7 +114,7 @@ export default function SqlWorkspace({
   const setSide = (panel: SqlExplorerState["panel"]) =>
     onExplorerChange({ source, panel });
   useLanguage();
-  const [form, setForm] = useState(initialConnection);
+  const [form, setForm] = useSessionState('editor.form', initialConnection);
   const [connected, setConnected] = useState<EditorConnection | null>(null);
   const [schema, setSchema] = useState<NativeSchema | null>(null);
   const [databases, setDatabases] = useState<string[]>([]);
@@ -122,16 +123,16 @@ export default function SqlWorkspace({
   const [busy, setBusy] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
   const [error, setError] = useState("");
-  const [tabs, setTabs] = useState<QueryTab[]>(() => [makeTab(1)]);
-  const [active, setActive] = useState(() => tabs[0].id);
-  const [resultIndex, setResultIndex] = useState(0);
-  const [limit, setLimit] = useState(1000);
-  const [history, setHistory] = useState<HistoryItem[]>([]);
+  const [tabs, setTabs] = useSessionState<QueryTab[]>('editor.tabs', () => [makeTab(1)]);
+  const [active, setActive] = useSessionState('editor.active', () => tabs[0].id);
+  const [resultIndex, setResultIndex] = useSessionState('editor.resultIndex', 0);
+  const [limit, setLimit] = useSessionState('editor.limit', 1000);
+  const [history, setHistory] = useSessionState<HistoryItem[]>('editor.history', []);
   const editor = useRef<SqlCodeHandle>(null);
   const file = useRef<HTMLInputElement>(null);
   const dumpFile = useRef<HTMLInputElement>(null);
-  const sequence = useRef(1);
   const localDump = useRef<LocalDumpSession | null>(null);
+  const sequence = useRef(Math.max(1,...tabs.map(tab=>tab.number)));
   const run = useRef<{
     id: string;
     tab: string;
@@ -219,7 +220,7 @@ export default function SqlWorkspace({
     setActive(tab.id);
     setResultIndex(0);
     return tab;
-  }, []);
+  }, [setTabs, setActive, setResultIndex]);
   const execute = useCallback(
     async (sql: string, tabId: string) => {
       if (run.current) return;
@@ -315,7 +316,7 @@ export default function SqlWorkspace({
         }
       }
     },
-    [connected, dump.file, dumpDialect, limit, source],
+    [connected, dump.file, dumpDialect, limit, source, setHistory, setResultIndex, setTabs],
   );
   const onRun = (sql: string) => {
     void execute(sql, current.id);
@@ -325,7 +326,7 @@ export default function SqlWorkspace({
       setTabs((value) =>
         value.map((tab) => (tab.id === id ? { ...tab, sql } : tab)),
       ),
-    [],
+    [setTabs],
   );
   const closeTab = (id: string) => {
     if (run.current?.tab === id) stop();
@@ -822,7 +823,7 @@ export default function SqlWorkspace({
             </Button>
           )}
           <p className="sql-sidebar-hint">
-            {translate("Passwords and query history stay in memory.")}
+            {translate("Connection passwords are kept only in memory.")}
           </p>
         </aside>
         <div className="sql-editor-main">

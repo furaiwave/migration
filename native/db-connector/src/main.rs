@@ -3,6 +3,7 @@ mod diagnostics;
 mod discovery;
 mod query;
 mod schema;
+mod tools;
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read};
 use std::time::Duration;
@@ -40,6 +41,17 @@ impl Engine {
 #[serde(tag = "command", rename_all = "camelCase", deny_unknown_fields)]
 enum Request {
     Discover,
+    Tools {
+        manifest: String,
+    },
+    SchemaCompare {
+        source: connection::Connection,
+        target: connection::Connection,
+        #[serde(rename = "sourceSchema")]
+        source_schema: Option<String>,
+        #[serde(rename = "targetSchema")]
+        target_schema: Option<String>,
+    },
     Test {
         connection: connection::Connection,
     },
@@ -85,6 +97,21 @@ async fn handle_request() {
         serde_json::json!({ "ok": false, "error": "Invalid connector request" })
     } else {
         match serde_json::from_str::<Request>(&input) {
+            Ok(Request::Tools { manifest }) => match tools::run(&manifest) {
+                Ok(result) => serde_json::json!({"ok":true,"result":result}),
+                Err(error) => serde_json::json!({"ok":false,"error":error}),
+            },
+            Ok(Request::SchemaCompare {
+                source,
+                target,
+                source_schema,
+                target_schema,
+            }) => {
+                match tools::schema::compare(source, target, source_schema, target_schema).await {
+                    Ok(result) => serde_json::json!({"ok":true,"result":result}),
+                    Err(error) => serde_json::json!({"ok":false,"error":error}),
+                }
+            }
             Ok(Request::Discover) => {
                 match tokio::time::timeout(Duration::from_secs(15), discovery::discover()).await {
                     Ok(result) => serde_json::json!({"ok":true,"result":result}),

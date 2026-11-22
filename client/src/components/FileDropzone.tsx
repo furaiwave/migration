@@ -1,3 +1,5 @@
+import { FileIntegrityCheck } from "./FileIntegrityCheck";
+import {useSessionState,useSessionFiles} from '@/state/hooks';
 import { translate, getLanguage } from '@/i18n';
 import { useCallback, useRef, useState } from "react";
 import { Upload, FileX2, FolderOpen, Loader2, Trash2 } from 'lucide-react'
@@ -63,8 +65,9 @@ interface Notice {
 export function FileDropzone({ isPending, errorMessage, onSubmit}: FileDropzoneProps) {
     const[dragging, setDragging] = useState(false)
     const[reading, setReading] = useState(false)
-    const[files, setFiles] = useState<File[]>([])
-    const[previewRows, setPreviewRows] = useState(20)
+    const[checking, setChecking] = useState(false)
+    const[files, setFiles] = useSessionFiles('files.upload')
+    const[previewRows, setPreviewRows] = useSessionState('files.previewRows', 20)
     const[notice, setNotice] = useState<Notice>({ skipped: [], duplicates: [] })
     const inputRef = useRef<HTMLInputElement>(null)
     const folderRef = useRef<HTMLInputElement>(null)
@@ -87,7 +90,7 @@ export function FileDropzone({ isPending, errorMessage, onSubmit}: FileDropzoneP
         }
         setFiles([...files, ...added])
         setNotice({ skipped: others, duplicates })
-    }, [files])
+    }, [files, setFiles])
 
     const readDrop = (dataTransfer: DataTransfer) => {
         setReading(true)
@@ -252,6 +255,7 @@ export function FileDropzone({ isPending, errorMessage, onSubmit}: FileDropzoneP
                 <p className="text-sm text-destructive">{errorMessage}</p>
             )}
 
+            <FileIntegrityCheck files={files} disabled={isPending || tooMany || tooLarge} onBusy={setChecking}/>
             <div className="workspace-upload-actions flex flex-wrap items-end justify-between gap-4">
                 <div className="flex flex-col gap-1.5">
                     <Label htmlFor="previewRows" className="text-xs text-muted-foreground">{translate("Preview rows")}</Label>
@@ -266,7 +270,7 @@ export function FileDropzone({ isPending, errorMessage, onSubmit}: FileDropzoneP
                     />
                 </div>
                 <Button
-                    disabled={tables.length === 0 || tooMany || tooLarge || isPending}
+                    disabled={tables.length === 0 || tooMany || tooLarge || isPending || checking}
                     onClick={() => onSubmit(toSend, previewRows)}
                 >
                     { isPending

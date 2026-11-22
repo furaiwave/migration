@@ -374,4 +374,56 @@ describe('Rust connector bridge', () => {
     proc.emit('close', 0);
     await assertion;
   });
+
+  test('accepts Rust tool envelopes and keeps schema comparison credentials on stdin', async () => {
+    const proc = child();
+    jest
+      .mocked(spawn)
+      .mockReturnValue(proc as unknown as ChildProcessWithoutNullStreams);
+    const service = new NativeConnectorService();
+    const pending = service.tools('server-owned-manifest.json');
+    const result = { connector: 'rust', operation: 'reconcile', equal: true };
+    proc.stdout.emit('data', JSON.stringify({ ok: true, result }));
+    proc.emit('close', 0);
+    await expect(pending).resolves.toEqual(result);
+    const compare = service.schemaCompare(
+      { engine: 'postgres', password: 'source-private' },
+      { engine: 'mysql', password: 'target-private' },
+    );
+    const schema = {
+      connector: 'rust',
+      operation: 'schemaCompare',
+      equal: false,
+      changes: [],
+      sql: '',
+    };
+    proc.stdout.emit('data', JSON.stringify({ ok: true, result: schema }));
+    proc.emit('close', 0);
+    await expect(compare).resolves.toEqual(schema);
+    expect(JSON.stringify(jest.mocked(spawn).mock.calls)).not.toContain(
+      'source-private',
+    );
+    expect(JSON.stringify(jest.mocked(spawn).mock.calls)).not.toContain(
+      'target-private',
+    );
+  });
+  test('rejects unknown successful tool result types', async () => {
+    const proc = child();
+    jest
+      .mocked(spawn)
+      .mockReturnValue(proc as unknown as ChildProcessWithoutNullStreams);
+    const pending = new NativeConnectorService().tools('manifest.json');
+    const assertion = expect(pending).rejects.toThrow(
+      'Invalid Rust connector response',
+    );
+    proc.stdout.emit(
+      'data',
+      JSON.stringify({
+        ok: true,
+        result: { connector: 'rust', operation: 'unknown' },
+      }),
+    );
+    proc.emit('close', 0);
+    await assertion;
+  });
 });

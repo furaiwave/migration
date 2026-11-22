@@ -1,28 +1,21 @@
-import { useEffect, useSyncExternalStore } from "react";
-const active = new Set<symbol>();
-const listeners = new Set<() => void>();
-export const hasActiveImport = () => active.size > 0;
-const notify = () => {
-  for (const listener of listeners) listener();
-};
-const subscribe = (listener: () => void) => {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
-};
+import { useEffect } from "react";
+import { useAppSelector } from "@/state/hooks";
+import { workspaceStore, importActivityChanged } from "@/state/workspaceStore";
+import { sessionId } from "@/state/sessionFiles";
+export const hasActiveImport = () =>
+  Object.keys(workspaceStore.getState().activity.imports).length > 0;
 export function useHasActiveImport() {
-  return useSyncExternalStore(subscribe, hasActiveImport, () => false);
+  return useAppSelector(
+    (state) => Object.keys(state.activity.imports).length > 0,
+  );
 }
 export function useImportActivity(running: boolean) {
   useEffect(() => {
     if (!running) return;
-    const token = Symbol();
-    active.add(token);
-    notify();
+    const id = sessionId();
+    workspaceStore.dispatch(importActivityChanged({ id, active: true }));
     return () => {
-      active.delete(token);
-      notify();
+      workspaceStore.dispatch(importActivityChanged({ id, active: false }));
     };
   }, [running]);
 }

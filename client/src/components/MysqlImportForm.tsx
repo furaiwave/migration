@@ -1,3 +1,4 @@
+import {useSessionState,useHasSessionDraft} from '@/state/hooks';
 import { useFileImportRecovery } from '@/hooks/useFileImportRecovery';
 import { useImportActivity } from '@/lib/importActivity';
 import { mergeImportStatus } from "@/lib/importStatus";
@@ -43,11 +44,11 @@ interface MysqlImportFormProps {
 }
 
 export function MysqlImportForm({ sessionId, options, databaseValid, blockingIssues }: MysqlImportFormProps) {
-    const [connection, setConnection] = useState<MysqlConnectionInput>(DEFAULT_CONNECTION)
+    const [connection, setConnection] = useSessionState<MysqlConnectionInput>(`files.import.${sessionId}.mysql.connection`, DEFAULT_CONNECTION)
     const test = useMysqlTestConnection()
     const runImport = useMysqlImport()
     // The import runs on the server; this is its latest known status, refreshed while it runs.
-    const [job, setJob] = useState<MysqlImportStatus | null>(null)
+    const [job, setJob] = useSessionState<MysqlImportStatus | null>(`runtime.files.${sessionId}.mysql.job`, null)
     const [pollError, setPollError] = useState<Error | null>(null)
     const [cancelling, setCancelling] = useState(false)
     const running = job?.state === 'running'
@@ -78,12 +79,12 @@ export function MysqlImportForm({ sessionId, options, databaseValid, blockingIss
                 });
         }, POLL_MS);
         return () => { active = false; clearTimeout(timer); };
-    }, [job]);
+    }, [job, setJob]);
 
     const database = options.database ?? ''
     const canConnect = connection.host.trim() !== '' && connection.user.trim() !== '' && Number.isInteger(connection.port) && connection.port > 0 && connection.port <= 65535
     const busy = recovery.restoring || test.isPending || runImport.isPending || running
-    useNativeSelection('mysql', (server) => { setConnection(c => ({ ...c, host: server.host, port: server.port, password: '' })); test.reset(); }, busy)
+    useNativeSelection('mysql', (server) => { setConnection(c => ({ ...c, host: server.host, port: server.port, password: '' })); test.reset(); }, busy, useHasSessionDraft(`files.import.${sessionId}.mysql.connection`))
     const databaseExists = test.state.status === 'success' && test.state.data.databases.includes(database)
 
     const update = (patch: Partial<MysqlConnectionInput>) => {

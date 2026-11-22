@@ -10,7 +10,9 @@ export type WorkspacePage =
   | "transfer"
   | "upgrade"
   | "editor"
-  | "dump";
+  | "dump"
+  | "graphql"
+  | "tools";
 const pages: readonly WorkspacePage[] = [
   "home",
   "files",
@@ -18,6 +20,8 @@ const pages: readonly WorkspacePage[] = [
   "upgrade",
   "editor",
   "dump",
+  "graphql",
+  "tools",
 ];
 const MODE_KEY = "dbf-inspector:database-workspace-mode";
 export function requestedWorkspacePage(): WorkspacePage | null {
@@ -54,6 +58,8 @@ export function initialWorkspaceNavigation(): {
   databaseOpened: boolean;
   editorOpened: boolean;
   dumpOpened: boolean;
+  graphqlOpened: boolean;
+  toolsOpened: boolean;
 } {
   const fileJob = fileImportEngines(lastSession()).length > 0;
   const rememberedMode = savedDatabaseMode();
@@ -69,6 +75,8 @@ export function initialWorkspaceNavigation(): {
     page,
     editorOpened: page === "editor",
     dumpOpened: page === "dump",
+    graphqlOpened: page === "graphql",
+    toolsOpened: page === "tools",
     databaseMode:
       page === "upgrade" || page === "transfer" ? page : rememberedMode,
     databaseOpened:

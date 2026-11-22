@@ -15,7 +15,13 @@ interface TargetState {
   servers: Partial<Record<DatabaseEngine, NativeServer>>;
 }
 const KEY = "dbf-inspector:native-target";
-const engines: DatabaseEngine[] = ["mysql", "mongo", "postgres", "mssql", "redis"];
+const engines: DatabaseEngine[] = [
+  "mysql",
+  "mongo",
+  "postgres",
+  "mssql",
+  "redis",
+];
 function safeServer(value: unknown): NativeServer | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const s = value as Record<string, unknown>;
@@ -99,8 +105,14 @@ export function useNativeSelection(
   engine: DatabaseEngine,
   onSelect: (server: NativeServer) => void,
   busy: boolean,
+  preserveInitial = false,
 ) {
-  const applied = useRef<string | null>(null);
+  const selected = state.servers[engine];
+  const applied = useRef<string | null>(
+    preserveInitial && selected
+      ? JSON.stringify([selected.engine, selected.host, selected.port])
+      : null,
+  );
   useEffect(() => {
     const update = () => {
       const selected = state.servers[engine];

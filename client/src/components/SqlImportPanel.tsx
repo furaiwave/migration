@@ -1,3 +1,4 @@
+import {useSessionState,useHasSessionDraft} from '@/state/hooks';
 import { useFileImportRecovery } from '@/hooks/useFileImportRecovery';
 import { useImportActivity } from '@/lib/importActivity';
 import { mergeImportStatus } from "@/lib/importStatus";
@@ -49,7 +50,7 @@ export function SqlImportPanel({
   graph: DbfRelationshipGraph;
 }) {
   const name = dialect === "postgres" ? "PostgreSQL" : "MSSQL";
-  const [connection, setConnection] = useState<SqlConnectionInput>(() => ({
+  const [connection, setConnection] = useSessionState<SqlConnectionInput>(`files.import.${sessionId}.${dialect}.connection`, () => ({
     host: "localhost",
     port: dialect === "postgres" ? 5432 : 1433,
     user: dialect === "postgres" ? "postgres" : "sa",
@@ -58,7 +59,7 @@ export function SqlImportPanel({
     encrypt: true,
     trustServerCertificate: false,
   }));
-  const [options, setOptions] = useState<SqlImportOptions>(DEFAULTS);
+  const [options, setOptions] = useSessionState<SqlImportOptions>(`files.import.${sessionId}.${dialect}.options`, DEFAULTS);
   const test = useSqlConnectionTest();
   const run = useSqlImport();
   const catalog = useSqlCatalog();
@@ -69,7 +70,7 @@ export function SqlImportPanel({
     data: SqlImportPlan;
   } | null>(null);
   const planKey = JSON.stringify(options);
-  const [job, setJob] = useState<MysqlImportStatus | null>(null);
+  const [job, setJob] = useSessionState<MysqlImportStatus | null>(`runtime.files.${sessionId}.${dialect}.job`, null);
   const [pollError, setPollError] = useState<unknown>(null);
   const [cancelling, setCancelling] = useState(false);
   const recovery = useFileImportRecovery({
@@ -99,6 +100,7 @@ export function SqlImportPanel({
       catalog.reset();
     },
     !!busy,
+    useHasSessionDraft(`files.import.${sessionId}.${dialect}.connection`),
   );
   useEffect(() => {
     let active = true;
@@ -145,7 +147,7 @@ export function SqlImportPanel({
       active = false;
       clearTimeout(timer);
     };
-  }, [dialect, job]);
+  }, [dialect, job, setJob]);
   const canCatalog =
     !!connection.host.trim() &&
     !!connection.user.trim() &&

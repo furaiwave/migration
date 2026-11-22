@@ -1,4 +1,5 @@
-import { useMemo, useState } from "react";
+import {useSessionState} from '@/state/hooks';
+import { useMemo } from "react";
 import { translate } from "@/i18n";
 import { Loader2, Search, Trash2 } from "lucide-react";
 import { Badge } from "./ui/badge";
@@ -96,13 +97,13 @@ export function RelationshipList({
   onToggle,
   onDelete,
 }: RelationshipListProps) {
-  const [filters, setFilters] = useState<RelationshipFilters>({
+  const [filters, setFilters] = useSessionState<RelationshipFilters>('files.relationships.filters', {
     query: "",
     kind: "all",
     state: "all",
     table: "all",
   });
-  const [page, setPage] = useState(0);
+  const [page, setPage] = useSessionState('files.relationships.page', 0);
   const update = (patch: Partial<RelationshipFilters>) => {
     setFilters((current) => ({ ...current, ...patch }));
     setPage(0);

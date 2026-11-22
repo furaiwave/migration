@@ -1,3 +1,5 @@
+import { DataToolsController } from '../tools/data-tools.controller';
+import { DataToolsService } from '../tools/data-tools.service';
 import { GraphqlController } from '../graphql/graphql.controller';
 import { GraphqlService } from '../graphql/graphql.service';
 import { MigrationController } from '../migration/migration.controller';
@@ -21,6 +23,7 @@ import { MongoImportService } from './mongo-import.service';
 
 @Module({
   controllers: [
+    DataToolsController,
     GraphqlController,
     MigrationController,
     RedisImportController,
@@ -29,6 +32,7 @@ import { MongoImportService } from './mongo-import.service';
     NativeConnectorController,
   ],
   providers: [
+    DataToolsService,
     GraphqlService,
     MigrationService,
     MigrationConnectors,

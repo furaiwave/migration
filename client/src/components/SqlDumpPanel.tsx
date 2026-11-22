@@ -1,3 +1,4 @@
+import { useSessionState } from "@/state/hooks";
 import { useId, useMemo, useRef, useState } from "react";
 import { ArrowDown, Upload } from "lucide-react";
 import { translate } from "@/i18n";
@@ -14,11 +15,12 @@ export function SqlDumpPanel({ dump, onOpenInEditor, navigationLocked }: {
   const { schema, fileName, error, busy, format, chooseFormat, load, clear } = dump;
   const picker = useRef<HTMLInputElement | null>(null);
   const [dragging, setDragging] = useState(false);
-  const [selection, setSelection] = useState<{ schema: DumpSchema; table: string; query: string } | null>(null);
-  const selected = schema && selection?.schema === schema ? selection.table : "";
-  const query = schema && selection?.schema === schema ? selection.query : "";
+  const source = `${dump.sourceId}:${format}`;
+  const [selection, setSelection] = useSessionState<{ source: string; table: string; query: string } | null>("dump.selection", null);
+  const selected = schema && selection?.source === source ? selection.table : "";
+  const query = schema && selection?.source === source ? selection.query : "";
   const select = (table: string) => {
-    if (schema) setSelection({ schema, table, query: "" });
+    if (schema) setSelection({ source, table, query: "" });
   };
   const view = useMemo(() => {
     if (!schema) return { tables: [], links: [], foreignColumns: new Map<string, Set<string>>(), names: new Set<string>() };
@@ -97,7 +99,7 @@ export function SqlDumpPanel({ dump, onOpenInEditor, navigationLocked }: {
       <p className="text-xs text-muted-foreground">{translate("Only declared foreign keys are shown. Dumps without constraints may have no links. This is a schema preview, not a full SQL validator.")}</p>
       <label className="flex flex-wrap items-center gap-3 text-sm">
         {translate("Filter tables")}
-        <input type="search" className="h-9 border bg-background px-3" value={query} onChange={e => setSelection({ schema, query: e.target.value, table: "" })} />
+        <input type="search" className="h-9 border bg-background px-3" value={query} onChange={e => setSelection({ source, query: e.target.value, table: "" })} />
       </label>
       <RelationshipDiagram tables={view.tables} links={view.links} selected={selected} select={select} />
       <div className="grid min-w-0 gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(260px,1fr)]">

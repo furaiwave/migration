@@ -1,3 +1,6 @@
+import { SessionStatus } from "@/components/SessionStatus";
+import { scopeCleared } from "@/state/workspaceStore";
+import { useSessionState, useAppDispatch } from "@/state/hooks";
 import {
   lazy,
   Suspense,
@@ -40,19 +43,23 @@ import { hasActiveImport, useHasActiveImport } from "@/lib/importActivity";
 import { fileImportEngines } from "@/lib/fileImportJobs";
 import { lastSession, rememberSession } from "@/lib/lastSession";
 
+const DataToolsPanel = lazy(() => import("@/components/DataToolsPanel"));
+const GraphqlWorkspace = lazy(() => import("@/components/GraphqlWorkspace"));
 const SqlWorkspace = lazy(() => import("@/components/SqlWorkspace"));
 
 export default function App() {
   useLanguage();
+  const dispatch = useAppDispatch();
   const importing = useHasActiveImport();
-  const [migrating, setMigrating] = useState(
+  const [migrating, setMigrating] = useSessionState(
+    "runtime.migration.busy",
     () =>
       hasDatabaseMigrationJob() &&
       fileImportEngines(lastSession()).length === 0,
   );
   const parse = useParseFiles();
   const dump = useSqlDump();
-  const [sqlExplorer, setSqlExplorer] = useState<SqlExplorerState>({
+  const [sqlExplorer, setSqlExplorer] = useSessionState<SqlExplorerState>("editor.explorer", {
     source: "database",
     panel: "schema",
   });
@@ -63,6 +70,8 @@ export default function App() {
     databaseOpened,
     editorOpened,
     dumpOpened,
+    graphqlOpened,
+    toolsOpened,
     navigate,
     revealDatabaseJob,
   } = useWorkspaceNavigation(navigationLocked);
@@ -71,18 +80,24 @@ export default function App() {
       setMigrating(busy);
       if (activeJob) revealDatabaseJob();
     },
-    [revealDatabaseJob],
+    [revealDatabaseJob, setMigrating],
   );
   const addRel = useAddRelationship();
 
   // Parsed session lives here; the graph can be replaced as manual links are added.
-  const [session, setSession] = useState<ParseMultipleResult | null>(null);
+  const [session, setSession] = useSessionState<ParseMultipleResult | null>(
+    "runtime.files.session",
+    null,
+  );
   const activeSession = useRef<string | null>(null);
   const sessionGeneration = useRef(0);
   useEffect(() => {
     activeSession.current = session?.sessionId ?? null;
   }, [session?.sessionId]);
-  const [graph, setGraph] = useState<DbfRelationshipGraph | null>(null);
+  const [graph, setGraph] = useSessionState<DbfRelationshipGraph | null>(
+    "runtime.files.graph",
+    null,
+  );
   // A reload reopens the last session; the server keeps it on disk for a day.
   const [restoring, setRestoring] = useState(() => lastSession() !== null);
   // The last session could not be reached (backend down or restarting) — it is not lost.
@@ -119,7 +134,7 @@ export default function App() {
     return () => {
       disposed = true;
     };
-  }, [restoreAttempt]);
+  }, [restoreAttempt, setGraph, setSession]);
 
   const handleParse = (files: File[], previewRows: number) => {
     const generation = ++sessionGeneration.current;
@@ -176,6 +191,7 @@ export default function App() {
       }).catch(() => {});
     }
     rememberSession(null);
+    dispatch(scopeCleared("files"));
     parse.reset();
     addRel.reset();
     setSession(null);
@@ -202,6 +218,7 @@ export default function App() {
           <div className="flex flex-wrap items-center gap-2">
             <LanguagePicker />
             <ThemeToggle />
+            <SessionStatus />
             {session && (
               <Button
                 variant="outline"
@@ -258,6 +275,16 @@ export default function App() {
               }}
             />
           )}
+        </div>
+        <div hidden={page !== "graphql"}>
+          {graphqlOpened && (
+            <Suspense fallback={<p>{translate("Checking…")}</p>}>
+              <GraphqlWorkspace />
+            </Suspense>
+          )}
+        </div>
+        <div hidden={page !== "tools"}>
+          {toolsOpened && <Suspense fallback={<p>{translate("Checking\u2026")}</p>}><DataToolsPanel /></Suspense>}
         </div>
         <div hidden={page !== "files"}>
           <WorkspaceOverview

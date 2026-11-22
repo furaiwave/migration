@@ -21,3 +21,8 @@ test('download routes preserve SQL and JavaScript as files', async () => {
  const result = await readApiBody(new Response('SELECT 1;', { headers: { 'Content-Type': 'text/plain' } }), true);
  assert.equal(await result.text(), 'SELECT 1;');
 });
+
+test('GraphQL JSON media types keep data and execution errors as structured responses',async()=>{
+ const result=await readApiBody(new Response('{"data":null,"errors":[{"message":"Invalid field"}]}',{headers:{'Content-Type':'application/graphql-response+json; charset=utf-8'}}),false);
+ assert.equal(result.data,null);assert.equal(result.errors[0].message,'Invalid field');
+});

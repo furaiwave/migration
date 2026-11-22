@@ -1,7 +1,7 @@
 {
   "name": "client",
   "private": true,
-  "version": "0.1.2",
+  "version": "0.1.4",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -23,7 +23,11 @@
     "test:dump": "node --test scripts/test-sql-dump.cjs",
     "test:dump:browser": "npm run build && node scripts/smoke-sql-dump.cjs",
     "test:editor": "node --test scripts/test-sql-editor.cjs",
-    "test:editor:browser": "npm run build && node scripts/smoke-sql-editor.cjs"
+    "test:editor:browser": "npm run build && node scripts/smoke-sql-editor.cjs",
+    "test:session": "node --test scripts/test-session-state.cjs",
+    "test:graphql": "node --test scripts/test-graphql-workspace.cjs",
+    "test:session:browser": "npm run build && node scripts/smoke-session-graphql.cjs",
+    "test:tools:browser": "npm run build && node scripts/smoke-data-tools.cjs"
   },
   "dependencies": {
     "@base-ui/react": "^1.6.0",
@@ -36,13 +40,16 @@
     "@fontsource-variable/jetbrains-mono": "^5.2.8",
     "@lezer/highlight": "^1.2.5",
     "@phosphor-icons/react": "^2.1.10",
+    "@reduxjs/toolkit": "^2.15.0",
     "@tailwindcss/vite": "^4.3.2",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "codemirror": "^6.0.2",
+    "graphql": "^16.11.0",
     "lucide-react": "^1.27.0",
     "react": "^19.2.7",
     "react-dom": "^19.2.7",
+    "react-redux": "^9.3.1",
     "shadcn": "^4.13.0",
     "sql.js": "1.17.0",
     "tailwind-merge": "^3.6.0",
@@ -59,6 +66,7 @@
     "eslint": "^10.5.0",
     "eslint-plugin-react-hooks": "^7.1.1",
     "eslint-plugin-react-refresh": "^0.5.3",
+    "fake-indexeddb": "^6.2.8",
     "globals": "^17.6.0",
     "typescript": "~6.0.2",
     "typescript-eslint": "^8.61.0",

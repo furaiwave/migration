@@ -12,7 +12,7 @@ Open **SQL editor** from the navigation bar to work with PostgreSQL, MySQL/Maria
 
 INSERT, UPDATE, DELETE and DDL execute with the connected user's permissions. The result grid is read-only; modify data by submitting SQL. DDL changes appear in the tree after **Refresh structure**.
 
-Each run opens a dedicated connection. Submit BEGIN/COMMIT and related statements as one script; transactions, connection-local settings and temporary tables do not carry across executions. Closing a connection rolls back an uncommitted transaction. Query buffers and history remain in memory; use **Save SQL file** for a durable script.
+Each run opens a dedicated connection. Submit BEGIN/COMMIT and related statements as one script; transactions, connection-local settings and temporary tables do not carry across executions. Closing a connection rolls back an uncommitted transaction. Query tabs, imported SQL text, history, row limits and connection metadata are restored after F5 through the active workspace cache. Passwords and query result sets are kept in memory. Reload requires an explicit connection and never reruns SQL; use **Save SQL file** for a portable script.
 
 ## Schema tree
 

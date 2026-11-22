@@ -82,12 +82,22 @@ async function main() {
     await waitFor("document.querySelector('article button[aria-pressed=true]')?.textContent === 'child'");
     assert.equal(await evaluate("document.querySelectorAll('article strong[title=\"Foreign key\"]').length"), 1);
 
+    // Reload restores the original dump and selected table without uploading SQL.
+    await waitFor("!!document.querySelector('[data-session-save=saved]')");
+    await send('Page.reload', {ignoreCache:true});
+    await waitFor("document.querySelector('article button[aria-pressed=true]')?.textContent === 'child'");
+    assert.equal(await evaluate("document.querySelectorAll('article').length"), 2);
+
     // A table search must affect the cards, links and diagram together.
     const filter = async value => evaluate("(()=>{const input=document.querySelector('input[type=search]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input," + JSON.stringify(value) + ");input.dispatchEvent(new Event('input',{bubbles:true}));})()");
     await filter('unrelated');
     await waitFor("document.querySelectorAll('article').length === 1");
     assert.equal(await evaluate("document.querySelectorAll('svg[role=group] g[role=button]').length"), 1);
     assert.equal(await evaluate("document.querySelectorAll('svg[role=group] > path').length"), 0);
+    await waitFor("!!document.querySelector('[data-session-save=saved]')");
+    await send('Page.reload', {ignoreCache:true});
+    await waitFor("document.querySelector('input[type=search]')?.value === 'unrelated'");
+    assert.equal(await evaluate("document.querySelectorAll('article').length"), 1);
     await filter('does-not-exist');
     await waitFor("document.querySelectorAll('article').length === 0");
     assert.equal(await evaluate("document.querySelectorAll('svg[role=group] g[role=button]').length"), 0);
@@ -145,6 +155,10 @@ async function main() {
     await waitFor("document.querySelectorAll('article').length === 2");
     assert.equal(await evaluate("document.querySelectorAll('svg[role=group] > path').length"), 0);
     const format = async value => evaluate("(()=>{const input=document.querySelector('input[accept*=sql]').closest('section').querySelector('select');input.value=" + JSON.stringify(value) + ";input.dispatchEvent(new Event('change',{bubbles:true}));})()");
+    await waitFor("!!document.querySelector('[data-session-save=saved]')");
+    await send('Page.reload',{ignoreCache:true});
+    await waitFor("document.querySelectorAll('article').length === 2");
+    assert.equal(await evaluate("document.body.innerText.includes('schema.sql')"),true);
     await format('sqlite');
     await waitFor("document.querySelectorAll('svg[role=group] > path').length === 1");
     assert.equal(await evaluate("document.querySelectorAll('article strong[title=\"Primary key\"]').length"), 1);

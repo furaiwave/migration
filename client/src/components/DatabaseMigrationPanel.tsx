@@ -1,5 +1,6 @@
 import { formatMigrationSize, MAX_MIGRATION_BYTES } from '@/lib/migrationSize';
 import { getLanguage } from '@/i18n';
+import { useSessionState } from "@/state/hooks";
 import { useEffect, useState } from "react";
 import { apiRequest, ApiError } from "@/client/client";
 import type {
@@ -189,15 +190,39 @@ export function DatabaseMigrationPanel({
 }) {
   useLanguage();
   const [settingsMode, setSettingsMode] = useState(mode);
-  const [source, setSource] = useState(initialConnection);
-  const [target, setTarget] = useState(initialConnection);
-  const [objects, setObjects] = useState<MigrationObject[] | null>(null);
-  const [selected, setSelected] = useState<ObjectSelection[]>([]);
-  const [schema, setSchema] = useState("");
-  const [prefix, setPrefix] = useState("migration");
+  const [source, setSource] = useSessionState(
+    "migration.source",
+    initialConnection,
+  );
+  const [targetDraft, setTarget] = useSessionState(
+    "migration.target",
+    initialConnection,
+  );
+  const [objects, setObjects] = useSessionState<MigrationObject[] | null>(
+    "migration.objects",
+    null,
+  );
+  const [selected, setSelected] = useSessionState<ObjectSelection[]>(
+    "migration.selected",
+    [],
+  );
+  const [schemaDraft, setSchema] = useSessionState("migration.schema", "");
+  const differentFamily =
+    mode === "upgrade" && targetDraft.engine !== source.engine;
+  const target = differentFamily
+    ? initialConnection(source.engine)
+    : targetDraft;
+  const schema = differentFamily ? "" : schemaDraft;
+  const [prefix, setPrefix] = useSessionState("migration.prefix", "migration");
   const [plan, setPlan] = useState<MigrationPlan | null>(null);
-  const [jobId, setJobId] = useState(savedJob);
-  const [status, setStatus] = useState<MigrationStatus | null>(null);
+  const [jobId, setJobId] = useSessionState(
+    "runtime.migration.jobId",
+    savedJob,
+  );
+  const [status, setStatus] = useSessionState<MigrationStatus | null>(
+    "runtime.migration.status",
+    null,
+  );
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pollError, setPollError] = useState<string | null>(null);
@@ -214,10 +239,6 @@ export function DatabaseMigrationPanel({
     setPlan(null);
     setAccepted(false);
     setError(null);
-    if (mode === "upgrade" && target.engine !== source.engine) {
-      setTarget(initialConnection(source.engine));
-      setSchema("");
-    }
   }
   const activeJob = status?.state === "running";
   useEffect(() => {
@@ -264,7 +285,7 @@ export function DatabaseMigrationPanel({
       disposed = true;
       clearTimeout(timer);
     };
-  }, [jobId, pollAttempt]);
+  }, [jobId, pollAttempt, setJobId, setStatus]);
 
   const invalidate = () => {
     setPlan(null);

@@ -76,6 +76,14 @@ export interface NativeSchema {
   }[];
 }
 type NativeRequest =
+  | { command: 'tools'; manifest: string }
+  | {
+      command: 'schemaCompare';
+      source: NativeConnection;
+      target: NativeConnection;
+      sourceSchema?: string;
+      targetSchema?: string;
+    }
   | {
       command: 'query';
       connection: NativeConnection;
@@ -240,6 +248,24 @@ export class NativeConnectorService {
       );
     return this.run({ command: 'query', connection, sql, maxRows }, signal);
   }
+  tools(
+    manifest: string,
+    signal?: AbortSignal,
+  ): Promise<Record<string, unknown>> {
+    return this.run({ command: 'tools', manifest }, signal);
+  }
+  schemaCompare(
+    source: NativeConnection,
+    target: NativeConnection,
+    sourceSchema?: string,
+    targetSchema?: string,
+    signal?: AbortSignal,
+  ): Promise<Record<string, unknown>> {
+    return this.run(
+      { command: 'schemaCompare', source, target, sourceSchema, targetSchema },
+      signal,
+    );
+  }
   private async run<T>(
     request: NativeRequest,
     signal?: AbortSignal,
@@ -293,7 +319,13 @@ export class NativeConnectorService {
           child.kill();
           finish(new ServiceUnavailableException('Rust connector timed out'));
         },
-        request.command === 'query' ? 35000 : 20000,
+        request.command === 'tools'
+          ? 2 * 60 * 60 * 1000
+          : request.command === 'schemaCompare'
+            ? 200000
+            : request.command === 'query'
+              ? 35000
+              : 20000,
       );
       signal?.addEventListener('abort', abort, { once: true });
       if (signal?.aborted) {
@@ -333,15 +365,23 @@ export class NativeConnectorService {
           const parsed: unknown = JSON.parse(chunks.join(''));
           if (!record(parsed)) throw new Error('Invalid connector envelope');
           const valid =
-            request.command === 'query'
-              ? queryResult(parsed.result)
-              : request.command === 'discover'
-                ? discoveryResult(parsed.result)
-                : request.command === 'diagnose'
-                  ? diagnosticResult(parsed.result)
-                  : request.command === 'inspect'
-                    ? schemaResult(parsed.result)
-                    : connectionResult(parsed.result);
+            request.command === 'tools' || request.command === 'schemaCompare'
+              ? record(parsed.result) &&
+                parsed.result.connector === 'rust' &&
+                (request.command === 'schemaCompare'
+                  ? parsed.result.operation === 'schemaCompare'
+                  : ['integrity', 'quality', 'reconcile', 'export'].includes(
+                      String(parsed.result.operation),
+                    ))
+              : request.command === 'query'
+                ? queryResult(parsed.result)
+                : request.command === 'discover'
+                  ? discoveryResult(parsed.result)
+                  : request.command === 'diagnose'
+                    ? diagnosticResult(parsed.result)
+                    : request.command === 'inspect'
+                      ? schemaResult(parsed.result)
+                      : connectionResult(parsed.result);
           if (parsed.ok === true && valid)
             finish(undefined, parsed.result as T);
           else if (parsed.ok === true)

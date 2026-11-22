@@ -1,3 +1,4 @@
+import {useSessionState} from '@/state/hooks';
 import { translate, getLanguage } from '@/i18n';
 import { useState } from 'react';
 import { Loader2 } from 'lucide-react';
@@ -23,7 +24,7 @@ interface FileInspectorProps {
 }
 
 export function FileInspector({ sessionId, file, onFileChange }: FileInspectorProps) {
-  const [view, setView] = useState<View>('schema');
+  const [view, setView] = useSessionState<View>(`files.inspector.${sessionId}.${file.fileName}.view`, 'schema');
 
   return (
     <div className="flex flex-col gap-4">

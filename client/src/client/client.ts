@@ -1,3 +1,5 @@
+import type { ToolsRequest, ToolStatus } from "@/api/data-tools.types";
+import type { GraphqlRequest, GraphqlResponse } from "@/api/graphql.types";
 import type { EditorConnection, QueryReport } from "@/api/sql-editor.types";
 import { operationLabel } from "@/lib/operationLabel";
 import type {
@@ -48,7 +50,14 @@ const API_BASE = (
 export const CLOUD_APP = import.meta.env.VITE_DEPLOYMENT === "cloud";
 export const BUNDLED_APP = API_BASE === "" && !CLOUD_APP;
 
+export const dataToolsDownloadUrl = (id: string) => API_BASE + "/dbf/tools/jobs/" + encodeURIComponent(id) + "/export";
 export interface ApiRoutes {
+  "POST /dbf/tools/jobs": { body: { request: ToolsRequest }; response: ToolStatus };
+  "GET /dbf/tools/jobs/:id": { params: { id: string }; body: never; response: ToolStatus };
+  "DELETE /dbf/tools/jobs/:id": { params: { id: string }; body: never; response: ToolStatus };
+  "POST /dbf/tools/integrity": { body: FormData; response: Record<string,unknown> };
+  "POST /dbf/graphql": { body: GraphqlRequest; response: GraphqlResponse };
+  "GET /dbf/graphql/schema": { body: never; response: string };
   "POST /dbf/native/query": {
     body: { connection: EditorConnection; sql: string; maxRows: number };
     response: QueryReport;
@@ -292,7 +301,14 @@ async function performRequest<R extends ApiRoute>(
     headers: isFormData
       ? undefined
       : args.body !== undefined
-        ? { "Content-Type": "application/json" }
+        ? {
+            "Content-Type": "application/json",
+            ...(route === "POST /dbf/graphql"
+              ? {
+                  Accept: "application/graphql-response+json, application/json",
+                }
+              : {}),
+          }
         : undefined,
     body: isFormData
       ? (args.body as FormData)
@@ -318,6 +334,13 @@ async function performRequest<R extends ApiRoute>(
       /* non-JSON error body */
     }
     throw new ApiError(res.status, res.statusText, parsed);
+  }
+  if (route === "GET /dbf/graphql/schema") {
+    if (!/^text\/plain(?:;|$)/i.test(res.headers.get("content-type") ?? ""))
+      throw new LocalizedError(
+        "Unexpected server response. Check the API and proxy configuration.",
+      );
+    return (await res.text()) as ResponseOf<R>;
   }
   if (res.status === 204) return undefined as ResponseOf<R>;
   // Only explicit download routes accept non-JSON. A proxy's HTML page is never API data.

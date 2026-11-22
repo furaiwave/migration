@@ -101,7 +101,8 @@ export async function startServer(options: ServerOptions) {
   // keep the usual request-body deadline for all other routes.
   app.use((req: Request, _res: Response, next: NextFunction) => {
     const largeUpload =
-      req.method === 'POST' && req.path === '/dbf/parse-multiple';
+      req.method === 'POST' &&
+      ['/dbf/parse-multiple', '/dbf/tools/integrity'].includes(req.path);
     const timedOut = () => {
       if (!req.complete) req.destroy();
     };

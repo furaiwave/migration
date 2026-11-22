@@ -1,21 +1,23 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useAppSelector, useSessionFiles, useSessionState } from "@/state/hooks";
 import { SQL_DUMP_MAX_BYTES, SQL_DUMP_TOO_LARGE, type DumpDialect, type DumpSchema } from "@/lib/sqlDump";
 
 export type DumpFormat = DumpDialect | "auto";
 type ReadState = {
-  file: File | null;
-  fileName: string;
-  schema: DumpSchema | null;
   busy: boolean;
   error: string;
 };
-const empty: ReadState = { file: null, fileName: "", schema: null, busy: false, error: "" };
+const empty: ReadState = { busy: false, error: "" };
 
 export function useSqlDump() {
   const [state, setState] = useState(empty);
-  const [format, setFormat] = useState<DumpFormat>("auto");
+  const [format, setFormat] = useSessionState<DumpFormat>("dump.dialect", "auto");
+  const [schema, setSchema] = useSessionState<DumpSchema | null>("dump.schema", null);
+  const [sourceFiles, setSourceFiles] = useSessionFiles("dump.source");
+  const sourceId = useAppSelector(state => state.workspace.files["dump.source"]?.[0]?.id ?? "");
   const running = useRef<Worker | null>(null);
-  const uploaded = useRef<File | null>(null);
+  const uploaded = useRef<File | null>(sourceFiles[0] ?? null);
+  const resume = useRef<File | null>(schema ? null : sourceFiles[0] ?? null);
 
   const stop = useCallback(() => {
     const worker = running.current;
@@ -26,17 +28,22 @@ export function useSqlDump() {
 
   const clear = useCallback(() => {
     stop();
+    resume.current = null;
     uploaded.current = null;
+    setSourceFiles([]);
+    setSchema(null);
     setState(empty);
-  }, [stop]);
+  }, [stop, setSourceFiles, setSchema]);
 
   const load = useCallback(
     (file: File | undefined, dialect = format) => {
       if (!file) return;
       stop();
+      resume.current = null;
       uploaded.current = file;
-      const initial = { ...empty, fileName: file.name };
-      setState({ ...initial, busy: true });
+      setSourceFiles([file]);
+      setSchema(null);
+      setState({ ...empty, busy: true });
       try {
         if (file.size > SQL_DUMP_MAX_BYTES) throw new Error(SQL_DUMP_TOO_LARGE);
         const worker = new Worker(
@@ -47,7 +54,8 @@ export function useSqlDump() {
         const finish = (schema: DumpSchema | null, error = "") => {
           if (running.current !== worker) return;
           stop();
-          setState({ ...initial, file: schema ? file : null, schema, error });
+          setSchema(schema);
+          setState({ busy: false, error });
         };
         worker.onmessage = (
           event: MessageEvent<{ schema?: DumpSchema; error?: string }>,
@@ -66,24 +74,41 @@ export function useSqlDump() {
       } catch (error) {
         stop();
         setState({
-          ...initial,
+          ...empty,
           error:
             error instanceof Error ? error.message : "Could not read SQL dump.",
         });
       }
     },
-    [format, stop],
+    [format, stop, setSourceFiles, setSchema],
   );
+
+  useEffect(() => {
+    const file = resume.current;
+    if (!file) return;
+    let active = true;
+    queueMicrotask(() => {
+      if (active && resume.current === file) load(file);
+    });
+    return () => { active = false; };
+  }, [load]);
 
   const chooseFormat = useCallback(
     (value: DumpFormat) => {
       setFormat(value);
       if (uploaded.current) load(uploaded.current, value);
     },
-    [load],
+    [load, setFormat],
   );
 
-  return { ...state, format, load, clear, chooseFormat };
+  return {
+    ...state,
+    schema,
+    file: schema ? sourceFiles[0] ?? null : null,
+    fileName: sourceFiles[0]?.name ?? "",
+    sourceId,
+    format, load, clear, chooseFormat,
+  };
 }
 
 export type SqlDumpLoader = ReturnType<typeof useSqlDump>;

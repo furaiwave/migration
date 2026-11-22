@@ -5,6 +5,8 @@ import {
   House,
   SquareTerminal,
   FileCode2,
+  Braces,
+  ShieldCheck,
 } from "lucide-react";
 import { translate } from "@/i18n";
 import {
@@ -20,6 +22,8 @@ const destinations = [
   { page: "upgrade", icon: ArrowUpRight, label: "Version upgrade" },
   { page: "editor", icon: SquareTerminal, label: "SQL editor" },
   { page: "dump", icon: FileCode2, label: "SQL dump" },
+  { page: "graphql", icon: Braces, label: "GraphQL" },
+  { page: "tools", icon: ShieldCheck, label: "Data tools" },
 ] as const;
 export function WorkspaceNavigation({
   page,

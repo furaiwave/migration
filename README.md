@@ -2,7 +2,7 @@
 
 # Data Migrator
 
-**Version 0.1.2**
+**Version 0.1.4**
 
 Inspect legacy table files (dBASE, FoxPro, Visual FoxPro) and migrate them to MySQL, MongoDB, PostgreSQL, Microsoft SQL Server or Redis.
 
@@ -35,7 +35,7 @@ The Rust connector runs as a gateway child process for each request, so it does 
 | `migration-gateway` | NestJS API — `npm run start:dev` |
 | `desktop` | Electron application — `npm run build`, `npm start`; installer — `npm run dist` |
 
-To publish a new downloadable version, run `git tag v0.1.2 && git push origin v0.1.2`. GitHub Actions builds the installer and publishes the release.
+To publish a new downloadable version, run `git tag v0.1.4 && git push origin v0.1.4`. GitHub Actions builds the installer and publishes the release.
 
 ## Interface language
 
@@ -87,9 +87,11 @@ DNS/TCP diagnostics, database catalogs and connection timing are documented in [
 
 ## Workspace
 
-The homepage offers Table files, Between databases and Version upgrade. A persistent navigation bar opens each workflow directly, along with SQL editor and SQL dump inspection. Page links use `?view=home`, `?view=files`, `?view=transfer`, `?view=upgrade`, `?view=editor` and `?view=dump`; browser Back/Forward and reload keep the selected screen. Navigation preserves connection edits in memory, with passwords cleared on reload. Active imports and migrations keep navigation locked until they finish or stop.
+The homepage offers Table files, Between databases and Version upgrade. A persistent navigation bar opens each workflow directly, along with SQL editor, SQL dump inspection and GraphQL. Page links use `?view=home`, `?view=files`, `?view=transfer`, `?view=upgrade`, `?view=editor` `?view=dump` and `?view=graphql`; browser Back/Forward and reload keep the selected screen. Redux retains workspace drafts and selected files; IndexedDB restores them after reload, with connection passwords cleared. Active imports and migrations keep navigation locked until they finish or stop.
 
-File-based imports have four steps: optional server selection, table files, relationship review and transfer. The overview shows table, record and active relationship counts. Technical file headers can be expanded separately. The activity log is always available in the bottom panel, where it can be expanded, filtered by status and downloaded as .log. While a file import is starting or running, New session and source switching stay disabled so the active job keeps its session and progress. After a successful start response, reloading restores the existing job, progress and cancellation for all five destinations without starting another import. Only session, engine and job IDs are saved locally. Temporary status failures keep the session locked and retry; a missing job clears its reference and asks you to check the destination before restarting. Graceful application shutdown waits for in-flight operations and SQL rollback; writes already completed in MySQL, MongoDB or Redis remain in place.
+Workspace saving runs automatically. **Session saved** confirms the local checkpoint, including original DBF/memo/index and SQL dump bytes, form options, SQL tabs/history and GraphQL drafts. Files stay in IndexedDB rather than localStorage or Redux actions. Each tab keeps its workspace identifier in sessionStorage; this supports F5 recovery in the active tab. Unused checkpoints expire after 24 hours. Clearing a file selection or starting **New session** removes its cached files; SQL and GraphQL drafts remain. Password fields, URI credentials, GraphQL password variables and SQL results are excluded from checkpoints. Reload never reconnects or repeats SQL, GraphQL mutations or migration starts. If local storage is unavailable or full, the header reports the save failure and the current workspace remains usable in memory.
+
+File-based imports have four steps: optional server selection, table files, relationship review and transfer. The overview shows table, record and active relationship counts. Technical file headers can be expanded separately. The activity log is always available in the bottom panel, where it can be expanded, filtered by status and downloaded as .log. While a file import is starting or running, New session and source switching stay disabled so the active job keeps its session and progress. After a successful start response, reloading restores the existing job, progress and cancellation for all five destinations without starting another import. Job tracking stores session, engine and job IDs separately from the workspace cache. Temporary status failures keep the session locked and retry; a missing job clears its reference and asks you to check the destination before restarting. Graceful application shutdown waits for in-flight operations and SQL rollback; writes already completed in MySQL, MongoDB or Redis remain in place.
 
 Relationship cards keep source/target tables and fields together, with full names wrapping on narrow screens. Name matches use a bidirectional marker; directed suggestions use an arrow. Search and filters narrow the list by table, kind or active state, with 50 relationships per page. Disabled links remain readable. Relationship updates run one at a time, and failed manual additions retain their selected endpoints for retry. The export plan still validates references before creating constraints.
 
@@ -117,3 +119,7 @@ Choose **SQL dump** in the navigation bar to open a UTF-8 plain-text PostgreSQL,
 ## SQL editor
 
 Choose **SQL editor** in the navigation bar for native PostgreSQL, MySQL/MariaDB and SQL Server queries. It includes SQL completion, query tabs, a table explorer, Ctrl+Enter, result filtering/sorting, cell inspection and CSV/JSON export. Rust streams bounded results; the TypeScript grid virtualizes rows and columns. See [SQL_EDITOR.md](SQL_EDITOR.md) for execution semantics, limits and checks.
+
+## Rust data tools
+
+Open **Data tools** to check DBF/FPT/DBT/CDX integrity, compare SQL schemas and preview changes, reconcile migrated rows by composite keys, export CSV/Parquet, or inspect data quality. File integrity checks are also available before opening uploaded tables. Core processing runs in Rust with bounded memory, cancellable jobs and downloadable reports. See [DATA_TOOLS.md](DATA_TOOLS.md) for formats, limits, exact-value behavior and API examples.

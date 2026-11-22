@@ -342,3 +342,32 @@
   .workspace-navigation { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); }
   .workspace-navigation a { justify-content:flex-start; padding:11px 10px; }
 }
+
+.workspace-restore { display:grid; min-height:100svh; place-items:center; font-family:"Segoe UI",sans-serif; color:var(--muted-foreground); }
+.workspace-save-status { display:flex; align-items:center; gap:5px; color:var(--muted-foreground); font-size:10px; max-width:240px; }
+.workspace-save-status.is-error { color:var(--destructive); }
+.workspace-save-status svg { flex-shrink:0; }
+.graphql-workspace { display:flex; flex-direction:column; gap:18px; min-width:0; }
+.graphql-workspace .workspace-intro { margin-bottom:0; }
+.graphql-examples { display:flex; align-items:end; flex-wrap:wrap; gap:10px; }
+.graphql-examples label,.graphql-toolbar label { display:flex; flex-direction:column; gap:5px; color:var(--muted-foreground); font-size:11px; min-width:0; }
+.graphql-examples select,.graphql-toolbar input { height:36px; padding:6px 10px; border:1px solid var(--input); color:var(--foreground); background:var(--background); min-width:0; }
+.graphql-grid { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:18px; min-width:0; }
+.graphql-editor { display:flex; flex-direction:column; gap:16px; padding:18px; min-width:0; }
+.graphql-toolbar { display:flex; align-items:end; gap:10px; }
+.graphql-toolbar label { flex:1; }
+.graphql-code-field { display:flex; flex-direction:column; gap:7px; font-size:12px; font-weight:600; min-width:0; }
+.graphql-code-field textarea { width:100%; min-width:0; resize:vertical; padding:12px; border:1px solid var(--input); background:var(--background); color:var(--foreground); font-family:var(--font-mono); font-size:12px; line-height:1.65; font-weight:400; tab-size:2; }
+.graphql-code-field textarea:focus-visible { outline:1px solid var(--ring); }
+.graphql-actions { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; }
+.graphql-output { display:flex; flex-direction:column; min-width:0; }
+.graphql-output-heading { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; padding:8px 12px; border-bottom:1px solid var(--border); }
+.graphql-output-heading [role=tablist] { display:flex; gap:4px; }
+.graphql-output-heading [role=tab] { padding:8px 12px; border-bottom:2px solid transparent; font-size:12px; color:var(--muted-foreground); }
+.graphql-output-heading [role=tab][aria-selected=true] { border-color:var(--primary); color:var(--foreground); }
+.graphql-output [role=tabpanel] { flex:1; min-height:360px; max-height:850px; overflow:auto; padding:16px; }
+.graphql-output pre { font-family:var(--font-mono); font-size:11px; line-height:1.7; overflow-wrap:anywhere; white-space:pre-wrap; }
+.graphql-request-state { display:flex; align-items:center; gap:7px; padding:10px 16px; color:var(--muted-foreground); font-size:11px; }
+.graphql-response-meta { padding:10px 16px; border-bottom:1px solid var(--border); color:var(--muted-foreground); font-size:10px; }
+.graphql-error { margin:12px 16px; color:var(--destructive); font-size:12px; overflow-wrap:anywhere; }
+@media (max-width:1000px) { .graphql-grid { grid-template-columns:minmax(0,1fr); } }
