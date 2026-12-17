@@ -66,7 +66,7 @@ class ParseQueryDto {
   @IsOptional()
   @IsInt()
   @Min(0)
-  @Max(500)
+  @Max(100000)
   @Type(() => Number)
   previewRows?: number;
 }

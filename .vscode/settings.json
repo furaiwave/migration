@@ -1,0 +1,5 @@
+{
+  "rust-analyzer.linkedProjects": [
+    "native/db-connector/Cargo.toml"
+  ]
+}

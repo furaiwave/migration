@@ -67,7 +67,7 @@ export function FileDropzone({ isPending, errorMessage, onSubmit}: FileDropzoneP
     const[reading, setReading] = useState(false)
     const[checking, setChecking] = useState(false)
     const[files, setFiles] = useSessionFiles('files.upload')
-    const[previewRows, setPreviewRows] = useSessionState('files.previewRows', 20)
+    const[previewRows, setPreviewRows] = useState(100000)
     const[notice, setNotice] = useState<Notice>({ skipped: [], duplicates: [] })
     const inputRef = useRef<HTMLInputElement>(null)
     const folderRef = useRef<HTMLInputElement>(null)
@@ -263,9 +263,9 @@ export function FileDropzone({ isPending, errorMessage, onSubmit}: FileDropzoneP
                         id="previewRows"
                         type="number"
                         min={0}
-                        max={500}
+                        max={100000}
                         value={previewRows}
-                        onChange={(e) => setPreviewRows(Math.max(0, Math.min(500, Number(e.target.value))))}
+                        onChange={(e) => setPreviewRows(Math.max(0, Math.min(100000, Number(e.target.value))))}
                         className="w-28 font-mono tabular-nums"
                     />
                 </div>

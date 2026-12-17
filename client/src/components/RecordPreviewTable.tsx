@@ -1,3 +1,5 @@
+import { useMemo, useState } from 'react';
+import { ArrowDown, ArrowUp } from 'lucide-react';
 import { translate } from '@/i18n';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "./ui/table";
 import { FieldTypeBadge } from "./FieldTypeBadge";
@@ -41,6 +43,23 @@ function cellView(field: DbfFieldDescriptor, value: string | null): { text: stri
 export function RecordPreviewTable({ fields, rows }: RecordPreviewTableProps){
     // _NullFlags is FoxPro's bookkeeping; its meaning is already in the NULL cells.
     const columns = fields.filter((f) => !f.system)
+    const [sort, setSort] = useState<{ column: string; desc: boolean } | null>(null)
+    const sortedRows = useMemo(() => {
+        const indexed = rows.map((row, index) => ({ row, index }))
+        if (!sort) return indexed
+
+        const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
+        indexed.sort((a, b) => {
+            const left = a.row[sort.column] ?? ''
+            const right = b.row[sort.column] ?? ''
+            // Keep NULL and empty values at the bottom in either direction.
+            if (!left && right) return 1
+            if (left && !right) return -1
+            const compared = collator.compare(left, right) * (sort.desc ? -1 : 1)
+            return compared || a.index - b.index
+        })
+        return indexed
+    }, [rows, sort])
 
     if(rows.length === 0) {
         return(
@@ -57,18 +76,29 @@ export function RecordPreviewTable({ fields, rows }: RecordPreviewTableProps){
                     <TableHead className="w-12 text-right text-muted-foreground">#</TableHead>
                     {columns.map((f) => (
                         <TableHead key={f.name} className={cn(fieldCategory(f.type) === 'number' && 'text-right')}>
-                            <span className="inline-flex items-center gap-2" title={f.nullable ? translate("May contain NULL") : undefined}>
-                                {f.name}
+                            <button
+                                type="button"
+                                className="inline-flex items-center gap-2"
+                                title={translate(sort?.column === f.name && !sort.desc ? "Sort Z to A" : "Sort A to Z")}
+                                aria-label={`${f.name}: ${translate(sort?.column === f.name && !sort.desc ? "Sort Z to A" : "Sort A to Z")}`}
+                                aria-sort={sort?.column === f.name ? (sort.desc ? 'descending' : 'ascending') : 'none'}
+                                onClick={() => setSort((current) => ({
+                                    column: f.name,
+                                    desc: current?.column === f.name ? !current.desc : false,
+                                }))}
+                            >
+                                <span title={f.nullable ? translate("May contain NULL") : undefined}>{f.name}</span>
                                 <FieldTypeBadge type={f.type} />
-                            </span>
+                                {sort?.column === f.name && (sort.desc ? <ArrowDown size={12} /> : <ArrowUp size={12} />)}
+                            </button>
                         </TableHead>
                     ))}
                 </TableRow>
             </TableHeader>
             <TableBody>
-                {rows.map((row, ri) => (
-                    <TableRow key={ri}>
-                        <TableCell className="text-right tabular-nums text-muted-foreground">{ri + 1}</TableCell>
+                {sortedRows.map(({ row, index }) => (
+                    <TableRow key={index}>
+                        <TableCell className="text-right tabular-nums text-muted-foreground">{index + 1}</TableCell>
                         {columns.map((f) => {
                             // Only a missing key is empty; null is NULL and must stay distinguishable.
                             const value = row[f.name]

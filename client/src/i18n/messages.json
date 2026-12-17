@@ -1151,6 +1151,30 @@
     "sv": "Sort",
     "it": "Genere"
   },
+  "Sort A to Z": {
+    "en": "Sort A to Z",
+    "uk": "Сортувати від А до Я",
+    "fr": "Trier de A à Z",
+    "es": "Ordenar de A a Z",
+    "pl": "Sortuj od A do Z",
+    "ja": "AからZに並べ替え",
+    "ko": "가나다순 정렬",
+    "de": "Aufsteigend sortieren",
+    "sv": "Sortera A till Ö",
+    "it": "Ordina dalla A alla Z"
+  },
+  "Sort Z to A": {
+    "en": "Sort Z to A",
+    "uk": "Сортувати від Я до А",
+    "fr": "Trier de Z à A",
+    "es": "Ordenar de Z a A",
+    "pl": "Sortuj od Z do A",
+    "ja": "ZからAに並べ替え",
+    "ko": "역순 정렬",
+    "de": "Absteigend sortieren",
+    "sv": "Sortera Ö till A",
+    "it": "Ordina dalla Z alla A"
+  },
   "candidate": {
     "en": "candidate",
     "uk": "кандидат",

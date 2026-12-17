@@ -51,7 +51,7 @@ export class DbfService {
 
   parseMultipleFiles(
     files: UploadedDbfFile[],
-    previewRows: number = 20,
+    previewRows: number = 100000,
   ): ParseMultipleResult {
     if (
       files.reduce((size, file) => size + file.buffer.length, 0) >

@@ -125,7 +125,7 @@ function isStoredSession(value: unknown): value is StoredSession {
     typeof value.previewRows === 'number' &&
     Number.isInteger(value.previewRows) &&
     value.previewRows >= 0 &&
-    value.previewRows <= 500 &&
+    value.previewRows <= 100000 &&
     every(value.files, isStoredFile) &&
     value.files.length > 0 &&
     new Set(value.files.map((file) => file.fileName)).size ===
@@ -447,6 +447,9 @@ export class DbfSessionService implements OnModuleInit {
       };
       const sources = new Map<FileName, DbfSource>();
       const files = new Map<FileName, ReturnType<typeof parseTable>>();
+      // Older sessions saved only 20 preview rows. Upgrade them when restored so
+      // reopening an existing upload shows the complete table too.
+      const previewRows = Math.max(meta.previewRows, 100000);
       for (const f of meta.files) {
         const fileName = toFileName(f.fileName);
         const source: DbfSource = {
@@ -470,7 +473,7 @@ export class DbfSessionService implements OnModuleInit {
             source.dbf,
             source.memo,
             source.index,
-            meta.previewRows,
+            previewRows,
             meta.encodings[fileName] ?? null,
           ),
         );
@@ -487,10 +490,15 @@ export class DbfSessionService implements OnModuleInit {
         encodings: new Map(
           Object.entries(meta.encodings).map(([k, v]) => [toFileName(k), v]),
         ),
-        previewRows: meta.previewRows,
+        previewRows,
       };
-      this.store.set(id, session);
       this.layouts.set(id, meta.files);
+      try {
+        this.writeMeta(session);
+      } catch {
+        this.logger.warn(`Could not save preview-row upgrade for session ${id}`);
+      }
+      this.store.set(id, session);
       this.logger.log(
         `Session restored from disk: ${id} | files: ${files.size}`,
       );
