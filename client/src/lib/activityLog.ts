@@ -1,30 +1,14 @@
-import { operationLabel } from '@/lib/operationLabel';
 import type { MysqlImportStatus, MongoImportStatus, ParseMultipleResult, MysqlExportPlan, MongoExportPlan } from '@/api/api.types';
 export interface LogEntry { time: string; type: string; source: string; level: 'INFO' | 'DONE' | 'WARNING' | 'ERROR'; message: string }
-const KEY = 'dbf-inspector:activity-log';
 const LIMIT = 2000;
-function load(): LogEntry[] {
-  try {
-    const data: unknown = JSON.parse(localStorage.getItem(KEY) ?? '[]');
-    if (Array.isArray(data)) return data.filter((e): e is LogEntry => e && ['time','type','source','message'].every(k => typeof e[k] === 'string') && ['INFO','DONE','WARNING','ERROR'].includes(e.level)).slice(-LIMIT).map(entry => ({ ...entry, type: entry.type === 'DBF' ? 'TABLE' : entry.type, message: entry.message.replace(/^((?:GET|POST|PATCH|DELETE) \/dbf\/\S+?)(?=: |$)/, route => operationLabel(route)) }));
-  } catch { /* Storage unavailable. */ }
-  return [];
-}
-let entries = load();
-let storageFailed = false;
+// Kept for this page only: file names, tables and errors stay out of browser storage.
+let entries: LogEntry[] = [];
 const listeners = new Set<() => void>();
 export const getLog = () => entries;
 export const subscribeLog = (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn); }; };
 const clean = (s: string) => Array.from(s, c => c.charCodeAt(0) < 32 || c === '[' || c === ']' ? ' ' : c).join('');
 export const formatLog = (e: LogEntry) => '[' + [e.time, e.type, e.source, e.level + ': ' + e.message].map(clean).join('][') + ']';
 function publish() {
-  try { localStorage.setItem(KEY, JSON.stringify(entries)); }
-  catch {
-    if (!storageFailed) {
-      storageFailed = true;
-      entries = [...entries, { time: new Date().toISOString(), type: 'LOG', source: 'application', level: 'WARNING' as const, message: 'Storage unavailable; download log before closing.' }].slice(-LIMIT);
-    }
-  }
   listeners.forEach(fn => fn());
 }
 export function logActivity(type: string, source: string, level: LogEntry['level'], message: string) {

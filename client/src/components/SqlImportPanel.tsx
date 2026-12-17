@@ -5,7 +5,8 @@ import { mergeImportStatus } from "@/lib/importStatus";
 import { NativeSchemaInspector } from "./NativeSchemaInspector";
 import { isMissingImportJob, lostImportMessage } from "@/lib/importPolling";
 import { useNativeSelection } from "@/lib/nativeTarget";
-import { useEffect, useState } from "react";
+import { useContext, useEffect, useState } from "react";
+import { PlanVisibleContext } from "@/lib/planVisibility";
 import { translate } from "@/i18n";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -63,6 +64,7 @@ export function SqlImportPanel({
   const test = useSqlConnectionTest();
   const run = useSqlImport();
   const catalog = useSqlCatalog();
+  const planVisible = useContext(PlanVisibleContext);
   const { mutate: loadPlan, state: planState } = useSqlPlan();
   const [plan, setPlan] = useState<{
     key: string;
@@ -103,6 +105,7 @@ export function SqlImportPanel({
     useHasSessionDraft(`files.import.${sessionId}.${dialect}.connection`),
   );
   useEffect(() => {
+    if (!planVisible) return;
     let active = true;
     const timer = setTimeout(() => {
       void loadPlan({
@@ -119,7 +122,7 @@ export function SqlImportPanel({
       active = false;
       clearTimeout(timer);
     };
-  }, [dialect, sessionId, graph, planKey, loadPlan]);
+  }, [dialect, sessionId, graph, planKey, loadPlan, planVisible]);
   useEffect(() => {
     if (!job || job.state !== "running") return;
     let active = true;

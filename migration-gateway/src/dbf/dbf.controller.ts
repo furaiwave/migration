@@ -12,15 +12,26 @@ import {
   HttpStatus,
   BadRequestException,
   StreamableFile,
+  HttpException,
+  NotFoundException,
+  Query,
+  Res,
 } from '@nestjs/common';
 import { FilesInterceptor } from '@nestjs/platform-express';
 import { diskBytes } from '../file-bytes';
 import { MAX_MIGRATION_BYTES } from '../migration/limits';
 import { DbfUploadCleanup, dbfUploadStorage } from './dbf-upload';
-import type { Express } from 'express';
+import type { Express, Response } from 'express';
 import { DbfService, MAX_TABLES } from './dbf.service';
 import type { DbfFilePreview, ParseMultipleResult } from './dbf.service';
-import { toPreview } from './dbf-parse';
+import { MAX_PREVIEW_ROWS, toPreview } from './dbf-parse';
+import {
+  browseTable,
+  BrowseCancelledError,
+  MAX_BROWSE_LIMIT,
+  MAX_SEARCH_LENGTH,
+  type BrowseResult,
+} from './dbf-browse';
 import { isSupportedEncoding } from '../addon';
 import { DbfSessionService } from './dbf-session.service';
 import { DbfRelationshipService } from './dbf.relationship.service';
@@ -58,6 +69,7 @@ import {
   IsNotEmpty,
   IsObject,
   IsIn,
+  MaxLength,
 } from 'class-validator';
 import { normalizeOverrides } from './mysql-types';
 import { Type } from 'class-transformer';
@@ -66,9 +78,32 @@ class ParseQueryDto {
   @IsOptional()
   @IsInt()
   @Min(0)
-  @Max(100000)
+  @Max(MAX_PREVIEW_ROWS)
   @Type(() => Number)
   previewRows?: number;
+}
+
+/** One window of a table; search, sort and letter apply to the whole table. */
+class BrowseRowsDto {
+  @IsOptional() @Type(() => Number) @IsInt() @Min(0) offset?: number;
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(MAX_BROWSE_LIMIT)
+  limit?: number;
+  @IsOptional() @IsString() @MaxLength(MAX_SEARCH_LENGTH) search?: string;
+  /** Column to search in; omitted = all text, number and date columns. */
+  @IsOptional() @IsString() @MaxLength(128) column?: string;
+  @IsOptional() @IsString() @MaxLength(128) sort?: string;
+  @IsOptional() @IsIn(['asc', 'desc']) dir?: 'asc' | 'desc';
+  @IsOptional() @IsString() @MaxLength(16) letter?: string;
+  @IsOptional() @IsString() @MaxLength(128) letterColumn?: string;
+  @IsOptional()
+  @Matches(/^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/, {
+    message: 'locale must be a language tag such as uk or en-US',
+  })
+  locale?: string;
 }
 
 class AddManualRelDto {
@@ -230,6 +265,13 @@ export class DbfController {
     };
   }
 
+  /** sendBeacon from a closing or reloading page: its session is wiped (unless an import runs). */
+  @Post('session/:id/close')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  closeFromBeacon(@Param('id') id: string): void {
+    this.sessionService.closeSession(toSessionId(id));
+  }
+
   @Get('session/:id/graph')
   getGraph(@Param('id') id: string): DbfRelationshipGraph {
     return this.dbfService.getSessionGraph(id);
@@ -280,6 +322,58 @@ export class DbfController {
     return this.graphOf(
       this.sessionService.deleteManualRelationship(toSessionId(id), relId),
     );
+  }
+
+  @Get('session/:id/file/:fileName/rows')
+  async browseRows(
+    @Param('id') id: string,
+    @Param('fileName') fileName: string,
+    @Query() dto: BrowseRowsDto,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<BrowseResult> {
+    const session = this.sessionService.getSession(toSessionId(id));
+    const name = toFileName(fileName);
+    const result = session.files.get(name);
+    const source = session.sources.get(name);
+    if (!result || !source)
+      throw new NotFoundException(`File is not in the session: ${name}`);
+    const known = new Set(
+      result.header.fields.filter((f) => !f.system).map((f) => f.name),
+    );
+    for (const column of [dto.column, dto.sort, dto.letterColumn])
+      if (column && !known.has(column))
+        throw new BadRequestException(`Unknown column: ${column}`);
+
+    // A newer request (the user typed on) closes this one; the scan behind it then stops.
+    const controller = new AbortController();
+    res.on('close', () => {
+      if (!res.writableFinished) controller.abort();
+    });
+    const release = session.retain?.() ?? (() => {});
+    try {
+      return await browseTable(
+        result,
+        source,
+        {
+          offset: dto.offset ?? 0,
+          limit: dto.limit ?? 200,
+          search: dto.search ?? '',
+          column: dto.column || null,
+          sort: dto.sort || null,
+          desc: dto.dir === 'desc',
+          letter: dto.letter || null,
+          letterColumn: dto.letterColumn || null,
+          locale: dto.locale ?? 'en',
+        },
+        controller.signal,
+      );
+    } catch (error) {
+      if (error instanceof BrowseCancelledError)
+        throw new HttpException('Request cancelled', 499);
+      throw error;
+    } finally {
+      release();
+    }
   }
 
   @Patch('session/:id/file/:fileName/encoding')

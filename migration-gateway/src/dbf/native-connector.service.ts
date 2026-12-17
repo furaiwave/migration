@@ -92,7 +92,27 @@ type NativeRequest =
     }
   | { command: 'discover' }
   | { command: 'test' | 'catalog' | 'inspect'; connection: NativeConnection }
-  | { command: 'diagnose'; endpoint: NativeEndpoint };
+  | { command: 'diagnose'; endpoint: NativeEndpoint }
+  | { command: 'wipe'; root: string; targets: string[] };
+
+/** What the Rust connector overwrote and deleted; failed entries are counted, never named. */
+export interface NativeWipeReport {
+  connector: 'rust';
+  operation: 'wipe';
+  files: number;
+  bytes: number;
+  failed: number;
+}
+function wipeResult(value: unknown): value is NativeWipeReport {
+  return (
+    record(value) &&
+    value.connector === 'rust' &&
+    value.operation === 'wipe' &&
+    ['files', 'bytes', 'failed'].every(
+      (key) => typeof value[key] === 'number' && Number.isFinite(value[key]),
+    )
+  );
+}
 const record = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 const strings = (value: unknown): value is string[] =>
@@ -266,6 +286,14 @@ export class NativeConnectorService {
       signal,
     );
   }
+  /** True when the Rust connector binary is present (wipe falls back to plain deletion otherwise). */
+  get available(): boolean {
+    return !!this.binary && existsSync(this.binary);
+  }
+  /** Overwrite with zeros and delete `targets`, which must lie inside the marked `root`. */
+  wipe(root: string, targets: string[]): Promise<NativeWipeReport> {
+    return this.run({ command: 'wipe', root, targets });
+  }
   private async run<T>(
     request: NativeRequest,
     signal?: AbortSignal,
@@ -319,7 +347,7 @@ export class NativeConnectorService {
           child.kill();
           finish(new ServiceUnavailableException('Rust connector timed out'));
         },
-        request.command === 'tools'
+        request.command === 'tools' || request.command === 'wipe'
           ? 2 * 60 * 60 * 1000
           : request.command === 'schemaCompare'
             ? 200000
@@ -365,23 +393,26 @@ export class NativeConnectorService {
           const parsed: unknown = JSON.parse(chunks.join(''));
           if (!record(parsed)) throw new Error('Invalid connector envelope');
           const valid =
-            request.command === 'tools' || request.command === 'schemaCompare'
-              ? record(parsed.result) &&
-                parsed.result.connector === 'rust' &&
-                (request.command === 'schemaCompare'
-                  ? parsed.result.operation === 'schemaCompare'
-                  : ['integrity', 'quality', 'reconcile', 'export'].includes(
-                      String(parsed.result.operation),
-                    ))
-              : request.command === 'query'
-                ? queryResult(parsed.result)
-                : request.command === 'discover'
-                  ? discoveryResult(parsed.result)
-                  : request.command === 'diagnose'
-                    ? diagnosticResult(parsed.result)
-                    : request.command === 'inspect'
-                      ? schemaResult(parsed.result)
-                      : connectionResult(parsed.result);
+            request.command === 'wipe'
+              ? wipeResult(parsed.result)
+              : request.command === 'tools' ||
+                  request.command === 'schemaCompare'
+                ? record(parsed.result) &&
+                  parsed.result.connector === 'rust' &&
+                  (request.command === 'schemaCompare'
+                    ? parsed.result.operation === 'schemaCompare'
+                    : ['integrity', 'quality', 'reconcile', 'export'].includes(
+                        String(parsed.result.operation),
+                      ))
+                : request.command === 'query'
+                  ? queryResult(parsed.result)
+                  : request.command === 'discover'
+                    ? discoveryResult(parsed.result)
+                    : request.command === 'diagnose'
+                      ? diagnosticResult(parsed.result)
+                      : request.command === 'inspect'
+                        ? schemaResult(parsed.result)
+                        : connectionResult(parsed.result);
           if (parsed.ok === true && valid)
             finish(undefined, parsed.result as T);
           else if (parsed.ok === true)

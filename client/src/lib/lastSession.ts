@@ -1,18 +1,11 @@
-// Remembers the open session so a page reload comes back to it. Per-browser convenience only:
-// storage may be unavailable (private mode, blocked site data), and then nothing is remembered.
-const KEY = 'dbf-inspector:last-session'
+// The open session, for this page only: a reload starts clean (nothing is kept in the browser),
+// and the server wipes the session's files when the page goes away.
+let current: string | null = null
 
 export function rememberSession(id: string | null): void {
-    try {
-        if (id) localStorage.setItem(KEY, id)
-        else localStorage.removeItem(KEY)
-    } catch { /* storage unavailable */ }
+    current = id
 }
 
 export function lastSession(): string | null {
-    try {
-        return localStorage.getItem(KEY)
-    } catch {
-        return null
-    }
+    return current
 }

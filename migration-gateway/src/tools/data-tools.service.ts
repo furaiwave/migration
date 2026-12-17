@@ -11,7 +11,6 @@ import {
   mkdtemp,
   open,
   writeFile,
-  rm,
   stat,
   readdir,
 } from 'node:fs/promises';
@@ -23,6 +22,7 @@ import { MigrationError } from '../migration/model';
 import { MAX_MIGRATION_BYTES } from '../migration/limits';
 import { NativeConnectorService } from '../dbf/native-connector.service';
 import { SESSION_ROOT } from '../dbf/dbf-upload';
+import { wipePaths } from '../privacy/secure-wipe';
 import type {
   DatasetInput,
   ToolsRequest,
@@ -198,15 +198,32 @@ export class DataToolsService {
     await mkdir(ROOT, { recursive: true, mode: 0o700 });
     return mkdtemp(path.join(ROOT, 'job-'));
   }
+  /** Exports and row indexes hold source data: overwritten, then deleted. */
+  private discard(target: string): Promise<unknown> {
+    return wipePaths([target], this.native).catch(() => undefined);
+  }
   async onModuleInit() {
     await mkdir(ROOT, { recursive: true, mode: 0o700 });
-    for (const entry of await readdir(ROOT, { withFileTypes: true })) {
-      if (!entry.isDirectory() || !/^job-[A-Za-z0-9]+$/.test(entry.name))
-        continue;
-      const directory = path.join(ROOT, entry.name);
-      if ((await stat(directory)).mtimeMs < Date.now() - 24 * TTL)
-        await rm(directory, { recursive: true, force: true });
+    // Nothing survives a restart: job folders left by a previous run are wiped.
+    for (const entry of await readdir(ROOT, { withFileTypes: true }))
+      if (entry.isDirectory() && /^job-[A-Za-z0-9]+$/.test(entry.name))
+        await this.discard(path.join(ROOT, entry.name));
+  }
+  /** True while a tool still reads or writes data. */
+  hasRunning(): boolean {
+    return [...this.jobs.values()].some((j) => j.status.state === 'running');
+  }
+  /** "Clear data": finished jobs and their exports. */
+  async clearAll(): Promise<number> {
+    let cleared = 0;
+    for (const [id, job] of this.jobs) {
+      if (job.status.state === 'running') continue;
+      clearTimeout(job.timer);
+      this.jobs.delete(id);
+      if (job.directory) await this.discard(job.directory);
+      cleared++;
     }
+    return cleared;
   }
   async onModuleDestroy() {
     for (const job of this.jobs.values()) {
@@ -263,10 +280,7 @@ export class DataToolsService {
   private expire(job: Job) {
     job.timer = setTimeout(() => {
       this.jobs.delete(job.status.id);
-      if (job.directory)
-        void rm(job.directory, { recursive: true, force: true }).catch(
-          () => {},
-        );
+      if (job.directory) void this.discard(job.directory);
     }, TTL);
     job.timer.unref();
   }
@@ -428,21 +442,16 @@ export class DataToolsService {
         for (const entry of await readdir(job.directory).catch(() => [])) {
           const full = path.join(job.directory, entry);
           if (finalState === 'done' && full === job.output) continue;
-          await rm(full, { force: true }).catch(() => {});
+          await this.discard(full);
         }
         if (finalState !== 'done' || !job.output)
-          await rm(job.directory, { recursive: true, force: true }).catch(
-            () => {},
-          );
+          await this.discard(job.directory);
       }
       if (job.abort.signal.aborted) {
         finalState = 'cancelled';
         job.status.result = undefined;
         job.status.download = false;
-        if (job.directory)
-          await rm(job.directory, { recursive: true, force: true }).catch(
-            () => {},
-          );
+        if (job.directory) await this.discard(job.directory);
       }
       job.status.state = finalState;
       job.status.phase = 'finished';
@@ -490,7 +499,7 @@ export class DataToolsService {
       return await this.native.tools(manifest, signal);
     } finally {
       this.active--;
-      if (directory) await rm(directory, { recursive: true, force: true });
+      if (directory) await this.discard(directory);
     }
   }
 }

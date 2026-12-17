@@ -11,7 +11,9 @@ function environment(saved) {
   const react={useRef:value=>ref??=( {current:value} ),useEffect:effect=>{if(cleanup)cleanup();cleanup=effect();},useSyncExternalStore:(_,get)=>get()};
   const module={exports:{}};
   const compiled=ts.transpileModule(readFileSync(path.join(__dirname,'../src/lib/nativeTarget.ts'),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
-  vm.runInNewContext(compiled,{module,exports:module.exports,require:id=>{assert.equal(id,'react');return react;},localStorage:{getItem:key=>storage.get(key)??null,setItem:(key,value)=>storage.set(key,value)}});
+  vm.runInNewContext(compiled,{module,exports:module.exports,require:id=>{if(id==='./pageMemory')return {pageMemory:{getItem:key=>storage.get(key)??null,setItem:(key,value)=>storage.set(key,value)}};assert.equal(id,'react');return react;},
+    // Only the chosen DBMS (a display preference) may reach localStorage; servers and logins stay in page memory.
+    localStorage:{getItem:()=>null,setItem:(key)=>assert.equal(key,'dbf-inspector:export-target')}});
   return {store:module.exports,storage};
 }
 test('refreshing the same endpoint preserves entered credentials',()=>{

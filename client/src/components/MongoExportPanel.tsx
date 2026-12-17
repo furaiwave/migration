@@ -1,6 +1,7 @@
 import {useSessionState} from '@/state/hooks';
 import { translate } from '@/i18n';
-import { useEffect, useState } from "react";
+import { useContext, useEffect, useState } from "react";
+import { PlanVisibleContext } from "@/lib/planVisibility";
 import { Download, Loader2 } from "lucide-react";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -68,6 +69,7 @@ interface MongoExportPanelProps {
 
 export function MongoExportPanel({ sessionId, graph }: MongoExportPanelProps) {
     const [options, setOptions] = useSessionState<MysqlExportOptions>(`files.import.${sessionId}.mongo.options`, DEFAULT_OPTIONS)
+    const planVisible = useContext(PlanVisibleContext)
     const { mutate: loadPlan, state: planState } = useMongoPlan()
     const script = useMongoScript()
     // The last plan stays on screen while the next one is built, so editing does not make the tables jump.
@@ -76,12 +78,13 @@ export function MongoExportPanel({ sessionId, graph }: MongoExportPanelProps) {
     // Everything but the database name and "delete gone documents" changes the plan or its data check.
     const { foreignKeys, emptyStringsAsNull, orphansAsNull, includeData, overrides, writeMode, keepDeleted, indexes } = options
     useEffect(() => {
+        if (!planVisible) return
         let current = true
         loadPlan({ sessionId, options: { ...DEFAULT_OPTIONS, foreignKeys, emptyStringsAsNull, orphansAsNull, includeData, overrides, writeMode, keepDeleted, indexes } })
             .then((p) => { if (current) setPlan(p) })
             .catch(() => { /* surfaced via planState */ })
         return () => { current = false }
-    }, [sessionId, graph, foreignKeys, emptyStringsAsNull, orphansAsNull, includeData, overrides, writeMode, keepDeleted, indexes, loadPlan])
+    }, [sessionId, graph, foreignKeys, emptyStringsAsNull, orphansAsNull, includeData, overrides, writeMode, keepDeleted, indexes, loadPlan, planVisible])
 
     const setOverrides = (update: (o: MysqlPlanOverrides) => MysqlPlanOverrides) =>
         setOptions((o) => ({ ...o, overrides: update(o.overrides) }))

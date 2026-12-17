@@ -3,6 +3,7 @@ export function operationLabel(route: string): string {
   const method = route.slice(0, route.indexOf(" "));
   const path = route.slice(route.indexOf(" ") + 1);
   if (path.includes("parse-multiple")) return "Read source files";
+  if (path.endsWith("/privacy/clear")) return "Clear data";
   if (path.endsWith("/plan")) return "Build transfer plan";
   if (path.endsWith("/export")) return "Download export";
   if (path.endsWith("/test-connection")) return "Test connection";

@@ -76,6 +76,8 @@ function hintFor(err: unknown, options: MongoExportOptions): string | null {
 }
 
 interface ImportJob {
+  /** The upload session it reads; a reloaded page finds its way back through it. */
+  readonly sessionId: string;
   readonly id: string;
   readonly database: string;
   readonly startedAt: number;
@@ -111,6 +113,33 @@ interface AnyIdDocument {
 export class MongoImportService {
   private readonly logger = new Logger(MongoImportService.name);
   private readonly jobs = new Map<string, ImportJob>();
+
+  /** Running jobs, so a reloaded page can reattach without anything kept in the browser. */
+  running(): { sessionId: string; engine: string; jobId: string }[] {
+    return [...this.jobs.values()]
+      .filter((job) => job.state === 'running')
+      .map((job) => ({
+        sessionId: job.sessionId,
+        engine: 'mongo' as const,
+        jobId: job.id,
+      }));
+  }
+
+  /** True while a job still runs ("Clear data" waits for it). */
+  hasRunning(): boolean {
+    return [...this.jobs.values()].some((job) => job.state === 'running');
+  }
+
+  /** "Clear data": statuses of finished jobs name tables and counts; drop them. */
+  forgetFinished(): number {
+    let forgotten = 0;
+    for (const [id, job] of this.jobs)
+      if (job.state !== 'running') {
+        this.jobs.delete(id);
+        forgotten++;
+      }
+    return forgotten;
+  }
 
   private stopping = false;
   constructor(private readonly exportService: MongoExportService) {}
@@ -183,6 +212,7 @@ export class MongoImportService {
         (c) => c.deletedCollection !== null,
       );
       const job: ImportJob = {
+        sessionId: session.id,
         id: randomUUID(),
         database: options.database,
         startedAt: Date.now(),

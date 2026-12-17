@@ -1,3 +1,4 @@
+import { pageMemory } from "./pageMemory";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 export type DatabaseEngine = "mysql" | "mongo" | "postgres" | "mssql" | "redis";
 export interface NativeServer {
@@ -53,7 +54,7 @@ function safeServer(value: unknown): NativeServer | null {
 function load(): TargetState {
   try {
     const stored = JSON.parse(
-      localStorage.getItem(KEY) ?? "null",
+      pageMemory.getItem(KEY) ?? "null",
     ) as TargetState | null;
     if (
       stored &&
@@ -92,7 +93,7 @@ export function selectNativeServer(server: NativeServer) {
     servers: { ...state.servers, [safe.engine]: safe },
   };
   try {
-    localStorage.setItem(KEY, JSON.stringify(state));
+    pageMemory.setItem(KEY, JSON.stringify(state));
     localStorage.setItem("dbf-inspector:export-target", safe.engine);
   } catch {
     /* Keep selection in memory. */
@@ -133,7 +134,7 @@ export function activateNativeEngine(engine: DatabaseEngine) {
   if (state.active === engine) return;
   state = { ...state, active: engine };
   try {
-    localStorage.setItem(KEY, JSON.stringify(state));
+    pageMemory.setItem(KEY, JSON.stringify(state));
   } catch {
     /* Keep selection in memory. */
   }

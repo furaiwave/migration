@@ -4,7 +4,7 @@ The gateway exposes **POST /dbf/graphql** in development, desktop and web builds
 
 Open **GraphQL** in the navigation bar or use `?view=graphql`. The dedicated workspace provides query and JSON variable editors, an optional operation name, formatting, executable examples, Ctrl/Command+Enter, a JSON response viewer and SDL schema loading. Responses and schemas can be copied or downloaded. HTTP failures and GraphQL execution errors retain their full structured response for inspection.
 
-Redux keeps edits while navigating, and IndexedDB restores drafts, the loaded schema and the last successful response after F5. Connection passwords and URI credentials are removed from checkpoints; enter them again after reload. Restoring a workspace never resends an operation. **Stop** cancels the HTTP request only; use the cancelMigration mutation to cancel an already running migration job.
+Redux keeps edits while navigating; nothing is saved in the browser, so a reload starts with an empty editor and never resends an operation. **Stop** cancels the HTTP request only; use the cancelMigration mutation to cancel an already running migration job.
 
 Send a JSON object with query, optional variables and optional operationName. Use Content-Type: application/json and Accept: application/graphql-response+json (application/json is also supported). Check the response errors array even when the HTTP status is 200. GET requests to the operation endpoint are refused, so database credentials belong in the JSON body rather than URLs.
 

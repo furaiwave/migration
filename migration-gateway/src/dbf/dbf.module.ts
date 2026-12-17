@@ -12,6 +12,7 @@ import { NativeConnectorService } from './native-connector.service';
 import { SqlImportController } from './sql-import.controller';
 import { SqlImportService } from './sql-import.service';
 import { Module } from '@nestjs/common';
+import { PrivacyController } from '../privacy/privacy.controller';
 import { DbfController } from './dbf.controller';
 import { DbfService } from './dbf.service';
 import { DbfSessionService } from './dbf-session.service';
@@ -30,6 +31,7 @@ import { MongoImportService } from './mongo-import.service';
     DbfController,
     SqlImportController,
     NativeConnectorController,
+    PrivacyController,
   ],
   providers: [
     DataToolsService,

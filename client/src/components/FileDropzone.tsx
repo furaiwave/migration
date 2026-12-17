@@ -1,11 +1,9 @@
 import { FileIntegrityCheck } from "./FileIntegrityCheck";
-import {useSessionState,useSessionFiles} from '@/state/hooks';
+import {useSessionFiles} from '@/state/hooks';
 import { translate, getLanguage } from '@/i18n';
 import { useCallback, useRef, useState } from "react";
 import { Upload, FileX2, FolderOpen, Loader2, Trash2 } from 'lucide-react'
 import { Button } from "./ui/button";
-import { Input } from "./ui/input";
-import { Label } from "./ui/label";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "./ui/table";
 import { cn } from "@/lib/utils";
 import { plural } from "@/lib/plural";
@@ -14,7 +12,7 @@ import { MAX_MIGRATION_BYTES, formatMigrationSize } from "@/lib/migrationSize";
 interface FileDropzoneProps {
     readonly isPending: boolean
     readonly errorMessage?: string
-    readonly onSubmit: (files: File[], previewRows: number) => void
+    readonly onSubmit: (files: File[]) => void
 }
 
 // Tables plus their memo files (.fpt FoxPro, .dbt dBASE) and index files (.cdx), matched by name on the server.
@@ -67,7 +65,6 @@ export function FileDropzone({ isPending, errorMessage, onSubmit}: FileDropzoneP
     const[reading, setReading] = useState(false)
     const[checking, setChecking] = useState(false)
     const[files, setFiles] = useSessionFiles('files.upload')
-    const[previewRows, setPreviewRows] = useState(100000)
     const[notice, setNotice] = useState<Notice>({ skipped: [], duplicates: [] })
     const inputRef = useRef<HTMLInputElement>(null)
     const folderRef = useRef<HTMLInputElement>(null)
@@ -256,22 +253,10 @@ export function FileDropzone({ isPending, errorMessage, onSubmit}: FileDropzoneP
             )}
 
             <FileIntegrityCheck files={files} disabled={isPending || tooMany || tooLarge} onBusy={setChecking}/>
-            <div className="workspace-upload-actions flex flex-wrap items-end justify-between gap-4">
-                <div className="flex flex-col gap-1.5">
-                    <Label htmlFor="previewRows" className="text-xs text-muted-foreground">{translate("Preview rows")}</Label>
-                    <Input
-                        id="previewRows"
-                        type="number"
-                        min={0}
-                        max={100000}
-                        value={previewRows}
-                        onChange={(e) => setPreviewRows(Math.max(0, Math.min(100000, Number(e.target.value))))}
-                        className="w-28 font-mono tabular-nums"
-                    />
-                </div>
+            <div className="workspace-upload-actions flex flex-wrap items-end justify-end gap-4">
                 <Button
                     disabled={tables.length === 0 || tooMany || tooLarge || isPending || checking}
-                    onClick={() => onSubmit(toSend, previewRows)}
+                    onClick={() => onSubmit(toSend)}
                 >
                     { isPending
                         ? <><Loader2 className="animate-spin" /> {translate("Uploading and reading…")}</>

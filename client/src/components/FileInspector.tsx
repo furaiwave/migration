@@ -10,7 +10,7 @@ import { errorMessage } from '@/lib/errors';
 import { plural } from '@/lib/plural';
 import { HeaderInspector } from './HeaderInspector';
 import { FieldSchemaTable } from './FieldSchemaTable';
-import { RecordPreviewTable } from './RecordPreviewTable';
+import { TableDataGrid } from './TableDataGrid';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './ui/table';
 import type { DbfFilePreview, DbfIndexInfo, DbfRelationshipGraph } from "@/api/api.types";
 
@@ -39,7 +39,7 @@ export function FileInspector({ sessionId, file, onFileChange }: FileInspectorPr
             <span className="ml-2 text-xs font-normal text-muted-foreground">
               {view === 'schema'
                 ? `${file.header.fields.length} ${plural(file.header.fields.length, translate("field"), translate("fields (few)"), translate("fields (many)"))}`
-                : translate("{0} of {1} {2}", [file.preview.length, file.totalRecords.toLocaleString(getLanguage()), plural(file.totalRecords, translate("record"), translate("records"), translate("records"))])}
+                : `${file.totalRecords.toLocaleString(getLanguage())} ${plural(file.totalRecords, translate("record"), translate("records"), translate("records"))}`}
             </span>
           </h3>
           <div className="flex gap-1">
@@ -62,7 +62,8 @@ export function FileInspector({ sessionId, file, onFileChange }: FileInspectorPr
         {view === 'schema' ? (
           <FieldSchemaTable fields={file.header.fields} />
         ) : (
-          <RecordPreviewTable fields={file.header.fields} rows={file.preview} />
+          // Remount for another encoding: field names, and with them sort and search, may change.
+          <TableDataGrid key={`${file.fileName}:${file.encoding}`} sessionId={sessionId} file={file} />
         )}
       </section>
     </div>

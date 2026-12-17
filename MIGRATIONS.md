@@ -8,7 +8,7 @@ Table-file imports keep their existing workflow. Open **Between databases** from
 2. Load the source structure. Choose up to 200 tables or collections and edit destination names. Redis exposes its selected database as a single keys object.
 3. For PostgreSQL or MSSQL choose a destination schema, which must already exist (public or dbo by default). For Redis choose a key prefix.
 4. Build and review the plan, including destination types and conversion warnings. Building a plan reads metadata and checks destination availability; it does not copy data.
-5. Start the reviewed plan. Progress shows source bytes and records read, written and skipped. Stop requests cancel the job before commit. The last job ID survives a browser reload.
+5. Start the reviewed plan. Progress shows source bytes and records read, written and skipped. Stop requests cancel the job before commit. The job ID lives in page memory only; after a reload the running job continues on the server without the page.
 
 Plans expire after 15 minutes and can start only once. Starting rechecks the source schema and destination names. Credentials stay in process memory for the plan/job lifetime and are never included in plan/status responses, browser storage or activity logs. Unused expired plans are removed by a timer. Completed job status remains available for one hour in the running gateway process; jobs and plans do not survive a gateway restart.
 

@@ -10,7 +10,7 @@ export function sessionId(): string {
       Math.random().toString(36).slice(2)
   );
 }
-/** File bytes stay outside Redux; only serializable references enter actions and state. */
+/** File bytes stay outside Redux (and are never stored); only serializable references enter state. */
 export class SessionFiles {
   private readonly values = new Map<string, File>();
   private readonly identifiers = new WeakMap<File, string>();
@@ -26,19 +26,6 @@ export class SessionFiles {
       lastModified: file.lastModified,
       relativePath: file.webkitRelativePath ?? "",
     };
-  }
-  restore(reference: SessionFile, file: File): void {
-    this.values.set(reference.id, file);
-    this.identifiers.set(file, reference.id);
-    if (reference.relativePath && !file.webkitRelativePath) {
-      try {
-        Object.defineProperty(file, "webkitRelativePath", {
-          value: reference.relativePath,
-        });
-      } catch {
-        /* The reference still retains the relative path. */
-      }
-    }
   }
   get(id: string): File | undefined {
     return this.values.get(id);

@@ -1,4 +1,3 @@
-import { SessionStatus } from "@/components/SessionStatus";
 import { scopeCleared } from "@/state/workspaceStore";
 import { useSessionState, useAppDispatch } from "@/state/hooks";
 import {
@@ -11,7 +10,7 @@ import {
 } from "react";
 import { SqlDumpPanel } from "@/components/SqlDumpPanel";
 import { WorkspaceHome } from "@/components/WorkspaceHome";
-import { WorkspaceNavigation } from "@/components/WorkspaceNavigation";
+import { AppSidebar } from "@/components/AppSidebar";
 import { useWorkspaceNavigation } from "@/hooks/useWorkspaceNavigation";
 import { useSqlDump } from "@/hooks/useSqlDump";
 import type { SqlExplorerState } from "@/api/sql-editor.types";
@@ -21,8 +20,6 @@ import { WorkspaceOverview } from "@/components/WorkspaceOverview";
 import { DatabaseDiscovery } from "@/components/DatabaseDiscovery";
 import { ActivityConsole } from "@/components/ActivityConsole";
 import { translate, useLanguage } from "@/i18n";
-import { LanguagePicker } from "@/components/LanguagePicker";
-import { ThemeToggle } from "@/components/ThemeToggle";
 import { Loader2, RotateCcw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { FileDropzone } from "@/components/FileDropzone";
@@ -38,10 +35,11 @@ import type {
 } from "@/api/api.types";
 import { ExportPanel } from "@/components/ExportPanel";
 import { errorMessage } from "@/lib/errors";
-import { apiRequest, ApiError, BUNDLED_APP, CLOUD_APP } from "@/client/client";
+import { apiRequest } from "@/client/client";
 import { hasActiveImport, useHasActiveImport } from "@/lib/importActivity";
 import { fileImportEngines } from "@/lib/fileImportJobs";
 import { lastSession, rememberSession } from "@/lib/lastSession";
+import { closeSessionOnExit } from "@/lib/privacy";
 
 const DataToolsPanel = lazy(() => import("@/components/DataToolsPanel"));
 const GraphqlWorkspace = lazy(() => import("@/components/GraphqlWorkspace"));
@@ -98,50 +96,37 @@ export default function App() {
     "runtime.files.graph",
     null,
   );
-  // A reload reopens the last session; the server keeps it on disk for a day.
-  const [restoring, setRestoring] = useState(() => lastSession() !== null);
-  // The last session could not be reached (backend down or restarting) — it is not lost.
-  const [restoreError, setRestoreError] = useState<Error | null>(null);
-  const [restoreAttempt, setRestoreAttempt] = useState(0);
-
+  // Nothing survives a reload: when the page goes away the server wipes this session's files.
+  useEffect(() => closeSessionOnExit(() => activeSession.current), []);
+  // Only a session a running transfer still reads survives a reload (see recoverRunningWork);
+  // it comes back from the server's memory, never from the browser.
+  const [reattaching, setReattaching] = useState(() => lastSession() !== null);
   useEffect(() => {
     const id = lastSession();
     if (!id) return;
     let disposed = false;
-    const generation = sessionGeneration.current;
-    const current = () => !disposed && generation === sessionGeneration.current;
     apiRequest("GET /dbf/session/:id", { params: { id } })
       .then((result) => {
-        if (!current()) return;
+        if (disposed) return;
         activeSession.current = result.sessionId;
         setSession(result);
         setGraph(result.graph);
-        setRestoreError(null);
       })
-      .catch((err) => {
-        if (!current()) return;
-        // Forget it only when the server says it is gone.
-        if (err instanceof ApiError && err.status === 404) {
-          rememberSession(null);
-          setRestoreError(null);
-        } else {
-          setRestoreError(err instanceof Error ? err : new Error(String(err)));
-        }
+      .catch(() => {
+        if (!disposed) rememberSession(null);
       })
       .finally(() => {
-        if (current()) setRestoring(false);
+        if (!disposed) setReattaching(false);
       });
     return () => {
       disposed = true;
     };
-  }, [restoreAttempt, setGraph, setSession]);
+  }, [setGraph, setSession]);
 
-  const handleParse = (files: File[], previewRows: number) => {
+  const handleParse = (files: File[]) => {
     const generation = ++sessionGeneration.current;
-    setRestoring(false);
-    setRestoreError(null);
     void parse
-      .mutate({ files, previewRows })
+      .mutate({ files })
       .then((result) => {
         if (generation !== sessionGeneration.current) return;
         activeSession.current = result.sessionId;
@@ -182,8 +167,6 @@ export default function App() {
     if (hasActiveImport()) return;
     sessionGeneration.current++;
     activeSession.current = null;
-    setRestoring(false);
-    setRestoreError(null);
     // Free the uploaded files on the server; a failure only means the session already expired.
     if (session) {
       void apiRequest("DELETE /dbf/session/:id", {
@@ -199,45 +182,12 @@ export default function App() {
   };
 
   return (
-    <div className="workspace-shell flex min-h-svh w-full flex-col bg-background text-foreground">
-      <header className="workspace-topbar">
-        <div className="workspace-topbar-inner">
-          <div className="flex items-center gap-2.5">
-            <span className="workspace-brand-mark">
-              <img src="/favicon.svg" alt="" className="size-5" />
-            </span>
-            <div>
-              <h1 className="font-mono text-sm font-semibold tracking-tight">
-                Data Migrator
-              </h1>
-              <p className="text-xs text-muted-foreground">
-                {translate("Data migration")}
-              </p>
-            </div>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <LanguagePicker />
-            <ThemeToggle />
-            <SessionStatus />
-            {session && (
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={importing}
-                onClick={reset}
-              >
-                <RotateCcw /> {translate("New session")}
-              </Button>
-            )}
-          </div>
-        </div>
-        <WorkspaceNavigation
-          page={page}
-          locked={navigationLocked}
-          onNavigate={navigate}
-        />
-      </header>
-
+    <AppSidebar
+      page={page}
+      locked={navigationLocked}
+      busy={importing || migrating || parse.isPending}
+      onNavigate={navigate}
+    >
       <main className="workspace-main">
         {page === "home" && (
           <WorkspaceHome locked={navigationLocked} onNavigate={navigate} />
@@ -290,69 +240,31 @@ export default function App() {
           <WorkspaceOverview
             session={session}
             graph={graph}
-            working={restoring || parse.isPending}
+            working={reattaching || parse.isPending}
+            visible={page === "files"}
+            actions={
+              session && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={importing}
+                  onClick={reset}
+                >
+                  <RotateCcw /> {translate("New session")}
+                </Button>
+              )
+            }
           />
           <div className="workspace-grid">
             <aside id="destination" className="workspace-sidebar">
               <DatabaseDiscovery />
             </aside>
             <div className="workspace-content">
-              {restoring && !session ? (
+              {reattaching && !session ? (
                 <p className="flex items-center gap-2 text-sm text-muted-foreground">
                   <Loader2 className="size-4 animate-spin" />{" "}
-                  {translate("Opening the last session…")}{" "}
+                  {translate("Reconnecting to the running transfer…")}
                 </p>
-              ) : restoreError && !session ? (
-                <div className="flex flex-col items-start gap-3 border border-destructive/40 p-4 text-sm">
-                  <p className="text-destructive">
-                    {translate("Could not open the last session:")}{" "}
-                    {errorMessage(restoreError)}
-                  </p>
-                  <p className="text-xs text-muted-foreground">
-                    {CLOUD_APP ? (
-                      <>
-                        {translate(
-                          "Sessions stay on the server for one day. Check your connection and retry, or upload the files again.",
-                        )}
-                      </>
-                    ) : BUNDLED_APP ? (
-                      <>
-                        {translate(
-                          "Sessions stay on the server for 24 hours. Restart Data Migrator and try again.",
-                        )}
-                      </>
-                    ) : (
-                      <>
-                        {translate(
-                          "Sessions stay on the server for 24 hours. Start the backend (",
-                        )}
-                        <code className="bg-muted px-1">npm run start:dev</code>{" "}
-                        {translate("in migration-gateway) and try again.")}
-                      </>
-                    )}
-                  </p>
-                  <div className="flex gap-2">
-                    <Button
-                      size="sm"
-                      onClick={() => {
-                        setRestoring(true);
-                        setRestoreAttempt((n) => n + 1);
-                      }}
-                    >
-                      <RotateCcw /> {translate("Try again")}
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => {
-                        rememberSession(null);
-                        setRestoreError(null);
-                      }}
-                    >
-                      {translate("Start a new session")}
-                    </Button>
-                  </div>
-                </div>
               ) : !session ? (
                 <section id="source" className="workspace-card">
                   <div className="workspace-section-heading">
@@ -465,6 +377,6 @@ export default function App() {
         </div>
       </main>
       <ActivityConsole />
-    </div>
+    </AppSidebar>
   );
 }

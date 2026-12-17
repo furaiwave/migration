@@ -115,12 +115,6 @@ async function main() {
     await waitFor("!!document.querySelector('section[aria-label=\"Data tools\"] a[download]')");
     assert.equal(await evaluate("document.querySelector('section[aria-label=\"Data tools\"] a[download]').href.endsWith('/export')"),true);
     assert.equal(starts[3].format,'parquet');
-    // Reload only polls the saved job; it never starts a new scan, migration or export.
-    await waitFor("!!document.querySelector('[data-session-save=saved]')");
-    const count=starts.length;
-    await send('Page.reload',{ignoreCache:true});
-    await waitFor("!!document.querySelector('section[aria-label=\"Data tools\"] a[download]')");
-    assert.equal(starts.length,count);
     slow=true;await selectOperation('quality');await click('Run check');
     await waitFor("Array.from(document.querySelectorAll('section[aria-label=\"Data tools\"] button')).some(b=>b.textContent==='Stop')");
     await click('Stop');await waitFor("document.querySelector('section[aria-label=\"Data tools\"]').textContent.includes('Request stopped')");
@@ -130,8 +124,18 @@ async function main() {
       await sleep(100);
       assert.equal(await evaluate('document.documentElement.scrollWidth <= innerWidth + 1'),true,'data tools fit '+width);
     }
+    // Nothing survives F5: no workspace, files, results or job references in any browser store.
+    await send('Page.reload',{ignoreCache:true});
+    await waitFor("!!document.querySelector('[data-session-save=memory]')");
+    assert.deepEqual(await evaluate("indexedDB.databases().then(list=>list.map(d=>d.name))"),[],'no IndexedDB database');
+    assert.equal(await evaluate('sessionStorage.length'),0,'sessionStorage is empty');
+    assert.deepEqual(await evaluate('Object.keys(localStorage).filter(k=>![\'dbf-inspector:language:v2\',\'dbf-inspector:theme\',\'dbf-inspector:database-workspace-mode\',\'dbf-inspector:export-target\',\'data-migrator:sql-connections\'].includes(k))'),[],'localStorage holds preferences only');
+    const count=starts.length;
+    await waitFor("!!document.querySelector('section[aria-label=\"Data tools\"]')");await sleep(300);
+    assert.equal(await evaluate("!!document.querySelector('section[aria-label=\"Data tools\"] a[download]')"),false,'F5 forgets the finished export');
+    assert.equal(starts.length,count,'F5 never starts a job');
     assert.deepEqual(errors,[]);
-    console.log('PASS: five data tools flows, integrity coordinates, key selection, schema SQL preview, reconciliation, direct export download, cancellation and F5 without replay; desktop/mobile fit.');
+    console.log('PASS: five data tools flows, integrity coordinates, key selection, schema SQL preview, reconciliation, direct export download, cancellation; F5 starts clean without replay; desktop/mobile fit.');
 
   } finally {
     if (socket) socket.close();

@@ -30,6 +30,8 @@ export const WRITE_HASH =
 
 type Client = ReturnType<typeof createClient>;
 interface Job {
+  /** The upload session it reads; a reloaded page finds its way back through it. */
+  readonly sessionId: string;
   status: RedisImportStatus;
   cancel: boolean;
   started: number;
@@ -89,6 +91,35 @@ export function redisRecord(
 @Injectable()
 export class RedisImportService {
   private readonly jobs = new Map<string, Job>();
+
+  /** Running jobs, so a reloaded page can reattach without anything kept in the browser. */
+  running(): { sessionId: string; engine: string; jobId: string }[] {
+    return [...this.jobs.values()]
+      .filter((job) => job.status.state === 'running')
+      .map((job) => ({
+        sessionId: job.sessionId,
+        engine: 'redis' as const,
+        jobId: job.status.jobId,
+      }));
+  }
+
+  /** True while a job still runs ("Clear data" waits for it). */
+  hasRunning(): boolean {
+    return [...this.jobs.values()].some(
+      (job) => job.status.state === 'running',
+    );
+  }
+
+  /** "Clear data": statuses of finished jobs name tables and counts; drop them. */
+  forgetFinished(): number {
+    let forgotten = 0;
+    for (const [id, job] of this.jobs)
+      if (job.status.state !== 'running') {
+        this.jobs.delete(id);
+        forgotten++;
+      }
+    return forgotten;
+  }
   private active = 0;
   private stopping = false;
   constructor(private readonly source: MysqlExportService) {}
@@ -218,6 +249,7 @@ export class RedisImportService {
           this.jobs.delete(id);
       const tables = prepared.plan.tables;
       const job: Job = {
+        sessionId: session.id,
         cancel: false,
         started: Date.now(),
         status: {

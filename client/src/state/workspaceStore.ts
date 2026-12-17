@@ -63,7 +63,8 @@ export type SavePhase = "restoring" | "ready" | "saving" | "saved" | "error";
 const persistence = createSlice({
   name: "persistence",
   initialState: {
-    phase: "restoring" as SavePhase,
+    // Nothing is restored: the workspace lives in memory only (see lib/privacy.ts).
+    phase: "ready" as SavePhase,
     savedAt: null as number | null,
   },
   reducers: {

@@ -7,13 +7,22 @@ import {
   useState,
 } from "react";
 import { ArrowDown, ArrowUp, Copy, Download, X } from "lucide-react";
-import { translate, useLanguage } from "@/i18n";
+import { getLanguage, translate, useLanguage } from "@/i18n";
 import type { QuerySet } from "@/api/sql-editor.types";
 import { compareValues, downloadText, resultCsv } from "@/lib/sqlEditor";
 import { Button } from "./ui/button";
 const ROW = 30,
   COLUMN = 180,
   GUTTER = 48;
+const LETTER_OR_DIGIT = /[\p{L}\p{N}]/u;
+/** First-letter bucket, as in the table files grid: a letter, "0-9" or "#". */
+function letterOf(value: string, locale: string): string {
+  const first = LETTER_OR_DIGIT.exec(value)?.[0];
+  if (!first) return "#";
+  return /\p{N}/u.test(first) ? "0-9" : first.toLocaleUpperCase(locale);
+}
+const isTextType = (dataType: string | undefined) =>
+  !dataType || /char|text|string|clob|name|enum|uuid|json|xml/i.test(dataType);
 export const SqlResultGrid = memo(function SqlResultGrid({
   result,
 }: {
@@ -38,6 +47,15 @@ export const SqlResultGrid = memo(function SqlResultGrid({
     value: string | null;
   } | null>(null);
   const [copied, setCopied] = useState(false);
+  const [showLetters, setShowLetters] = useState(false);
+  const [letterColumn, setLetterColumn] = useState(() =>
+    Math.max(
+      0,
+      result.columns.findIndex((c) => isTextType(c.dataType)),
+    ),
+  );
+  const [letter, setLetter] = useState<string | null>(null);
+  const language = useLanguage();
   useEffect(() => {
     const element = viewport.current;
     if (!element) return;
@@ -56,13 +74,36 @@ export const SqlResultGrid = memo(function SqlResultGrid({
   useEffect(() => {
     if (cell) dialog.current?.showModal();
   }, [cell]);
-  const rows = useMemo(() => {
+  const { rows, letters } = useMemo(() => {
     const query = deferred.toLowerCase().trim();
-    const indices = result.rows.flatMap((row, i) =>
+    let indices = result.rows.flatMap((row, i) =>
       !query || row.some((value) => value?.toLowerCase().includes(query))
         ? [i]
         : [],
     );
+    let letters: { letter: string; count: number }[] | null = null;
+    if (showLetters && result.columns.length > 0) {
+      const column = Math.min(letterColumn, result.columns.length - 1);
+      const counts = new Map<string, number>();
+      const bucket = new Map<number, string>();
+      for (const i of indices) {
+        const value = result.rows[i][column];
+        if (!value) continue;
+        const l = letterOf(value, language);
+        bucket.set(i, l);
+        counts.set(l, (counts.get(l) ?? 0) + 1);
+      }
+      const order = new Intl.Collator(language);
+      const weight = (l: string) => (l === "0-9" ? 0 : l === "#" ? 2 : 1);
+      letters = [...counts]
+        .map(([l, count]) => ({ letter: l, count }))
+        .sort(
+          (a, b) =>
+            weight(a.letter) - weight(b.letter) ||
+            order.compare(a.letter, b.letter),
+        );
+      if (letter) indices = indices.filter((i) => bucket.get(i) === letter);
+    }
     if (sort)
       indices.sort(
         (a, b) =>
@@ -71,8 +112,8 @@ export const SqlResultGrid = memo(function SqlResultGrid({
             result.rows[b][sort.column],
           ) * (sort.desc ? -1 : 1),
       );
-    return indices;
-  }, [result, deferred, sort]);
+    return { rows: indices, letters };
+  }, [result, deferred, sort, showLetters, letterColumn, letter, language]);
   const rowStart = Math.max(0, Math.floor((scroll.top - ROW) / ROW) - 6);
   const rowEnd = Math.min(
     rows.length,
@@ -105,6 +146,20 @@ export const SqlResultGrid = memo(function SqlResultGrid({
             }}
           />
         </label>
+        {result.columns.length > 0 && (
+          <Button
+            size="sm"
+            variant={showLetters ? "secondary" : "outline"}
+            aria-pressed={showLetters}
+            title={translate("Filter by first letter")}
+            onClick={() => {
+              setShowLetters((v) => !v);
+              setLetter(null);
+            }}
+          >
+            {translate("A–Z")}
+          </Button>
+        )}
         <span>
           {rows.length} / {result.rows.length} {translate("Rows")}
         </span>
@@ -139,6 +194,55 @@ export const SqlResultGrid = memo(function SqlResultGrid({
           <Download /> JSON
         </Button>
       </div>
+      {letters && (
+        <div
+          className="sql-result-letters"
+          role="toolbar"
+          aria-label={translate("Filter by first letter")}
+        >
+          <select
+            aria-label={translate("Letter field")}
+            value={letterColumn}
+            onChange={(e) => {
+              setLetterColumn(Number(e.target.value));
+              setLetter(null);
+            }}
+          >
+            {result.columns.map((c, i) => (
+              <option key={i} value={i}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            aria-pressed={!letter}
+            title={translate("All letters")}
+            onClick={() => setLetter(null)}
+          >
+            {translate("All")}
+          </button>
+          {letters.map(({ letter: l, count }) => (
+            <button
+              key={l}
+              type="button"
+              aria-pressed={letter === l}
+              title={
+                (l === "#" ? translate("Other characters") : l) +
+                ": " +
+                count.toLocaleString(getLanguage())
+              }
+              onClick={() => {
+                setLetter(letter === l ? null : l);
+                if (letter !== l && !sort)
+                  setSort({ column: letterColumn, desc: false });
+              }}
+            >
+              {l}
+            </button>
+          ))}
+        </div>
+      )}
       {(result.truncated || result.clipped) && (
         <p className="sql-notice">
           {translate(

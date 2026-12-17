@@ -4,6 +4,7 @@ mod discovery;
 mod query;
 mod schema;
 mod tools;
+mod wipe;
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read};
 use std::time::Duration;
@@ -69,6 +70,11 @@ enum Request {
         sql: String,
         #[serde(rename = "maxRows")]
         max_rows: usize,
+    },
+    /// Overwrite and delete temporary data inside the gateway's marked temporary folder.
+    Wipe {
+        root: String,
+        targets: Vec<String>,
     },
 }
 
@@ -160,6 +166,10 @@ async fn handle_request() {
             }) => match query::execute(connection, sql, max_rows).await {
                 Ok(result) => serde_json::json!({"ok":true,"result":result}),
                 Err(message) => serde_json::json!({"ok":false,"error":message}),
+            },
+            Ok(Request::Wipe { root, targets }) => match wipe::run(&root, &targets) {
+                Ok(result) => serde_json::json!({"ok":true,"result":result}),
+                Err(error) => serde_json::json!({"ok":false,"error":error}),
             },
             Ok(Request::Diagnose { endpoint }) => match diagnostics::diagnose(endpoint).await {
                 Ok(result) => serde_json::json!({"ok":true,"result":result}),

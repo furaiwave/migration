@@ -6,7 +6,8 @@ const vm=require('node:vm');
 const ts=require('typescript');
 const moduleValue={exports:{}};
 const code=ts.transpileModule(readFileSync(path.join(__dirname,'../src/lib/databaseMigration.ts'),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText;
-vm.runInNewContext(code,{module:moduleValue,exports:moduleValue.exports});
+const memory=new Map();
+vm.runInNewContext(code,{module:moduleValue,exports:moduleValue.exports,require:id=>{assert.equal(id,'./pageMemory');return {pageMemory:{getItem:k=>memory.get(k)??null,setItem:(k,v)=>memory.set(k,v),removeItem:k=>memory.delete(k)}};}});
 const {mergeMigrationStatus}=moduleValue.exports;
 const running={id:'current',state:'running'};
 test('a delayed cancellation reply cannot revive a finished database migration',()=>{

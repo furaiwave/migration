@@ -74,6 +74,17 @@ SQL metadata sources: [PostgreSQL information_schema](https://www.postgresql.org
 
 Responses from test, catalog and inspect include elapsedMs: total time for connection establishment, TLS, authentication, metadata retrieval and disconnection. This is not a pure network ping. The database selector shows the timing beside the returned names.
 
+### Secure wipe of temporary data
+
+The `wipe` command overwrites each file under the given targets with zeros, flushes it, truncates it and deletes it, then removes the emptied folders. The gateway calls it for session folders, staged uploads and data-tool job folders (see Privacy in README.md). Safety rules:
+
+- The root must be absolute and contain the `.data-migrator-temp` marker that the gateway creates; any other folder is refused.
+- Targets must be absolute paths inside that root, without `..`; the root and the marker themselves are refused.
+- Symbolic links and junctions are removed, never followed.
+- The reply counts files, bytes and failures; it never names a file.
+
+On SSDs and copy-on-write file systems the drive may still keep old blocks (wear levelling, snapshots); full-disk encryption is the reliable protection there.
+
 ## Existing capabilities
 
 - Discovery of local Windows services, database processes, configuration files and SQL Server registry instances.

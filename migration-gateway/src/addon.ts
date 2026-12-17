@@ -475,7 +475,7 @@ function previewMemo(
 }
 
 /** A preview cell as the user should read it: logical fields as true/false, binary numbers and dates decoded. */
-function previewValue(
+export function previewValue(
   field: DbfFieldDescriptor,
   record: Buffer,
   typeByte: number,

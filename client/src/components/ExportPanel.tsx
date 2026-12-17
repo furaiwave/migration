@@ -2,7 +2,7 @@ import {useSessionState,useHasSessionDraft} from '@/state/hooks';
 import { fileImportEngines } from '@/lib/fileImportJobs';
 import { RedisImportPanel } from './RedisImportPanel';
 import { activateNativeEngine, getNativeTarget, subscribeNativeTarget } from '@/lib/nativeTarget';
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { SqlImportPanel } from './SqlImportPanel';
 import { translate } from '@/i18n';
 import { useState } from "react";
@@ -10,6 +10,7 @@ import { cn } from "@/lib/utils";
 import { MysqlExportPanel } from "./MysqlExportPanel";
 import { MongoExportPanel } from "./MongoExportPanel";
 import type { DbfRelationshipGraph } from "@/api/api.types";
+import { PlanVisibleContext } from "@/lib/planVisibility";
 
 type Target = 'mysql' | 'mongo' | 'postgres' | 'mssql' | 'redis'
 
@@ -51,6 +52,22 @@ export function ExportPanel({ sessionId, graph }: ExportPanelProps) {
         if (restoredTarget) setTarget(restoredTarget);
     }, [restoredTarget, setTarget]);
 
+    // Plans are built once this section is scrolled to (see planVisibility.ts).
+    const sectionRef = useRef<HTMLElement>(null)
+    const [visible, setVisible] = useState(() => typeof IntersectionObserver === 'undefined')
+    useEffect(() => {
+        const element = sectionRef.current
+        if (visible || !element) return
+        const observer = new IntersectionObserver((entries) => {
+            if (entries.some((e) => e.isIntersecting)) {
+                setVisible(true)
+                observer.disconnect()
+            }
+        }, { rootMargin: '200px' })
+        observer.observe(element)
+        return () => observer.disconnect()
+    }, [visible])
+
     const choose = (next: Target) => {
         activateNativeEngine(next);
         setTarget(next)
@@ -68,28 +85,30 @@ export function ExportPanel({ sessionId, graph }: ExportPanelProps) {
     }, [sessionId,hasDraft,setTarget]);
 
     return (
-        <section className="flex flex-col gap-4">
-            <div className="workspace-target-heading">
-                <div className="flex flex-wrap items-center gap-3">
-                    <h2 className="text-sm font-semibold">{translate("Export to")}</h2>
-                    <select aria-label={translate("Database")} value={target} onChange={e => choose(e.target.value as Target)} className="h-10 min-w-44 border border-input bg-background px-3 text-sm">
-                        {TARGETS.map(t => <option key={t.value} value={t.value}>{t.label}</option>)}
-                    </select>
+        <PlanVisibleContext.Provider value={visible}>
+            <section ref={sectionRef} className="flex flex-col gap-4">
+                <div className="workspace-target-heading">
+                    <div className="flex flex-wrap items-center gap-3">
+                        <h2 className="text-sm font-semibold">{translate("Export to")}</h2>
+                        <select aria-label={translate("Database")} value={target} onChange={e => choose(e.target.value as Target)} className="h-10 min-w-44 border border-input bg-background px-3 text-sm">
+                            {TARGETS.map(t => <option key={t.value} value={t.value}>{t.label}</option>)}
+                        </select>
+                    </div>
+                    <p className="text-xs text-muted-foreground">{TARGETS.find((t) => t.value === target)?.description}</p>
                 </div>
-                <p className="text-xs text-muted-foreground">{TARGETS.find((t) => t.value === target)?.description}</p>
-            </div>
-            {opened.has('redis') && <div className={cn(target !== 'redis' && 'hidden')}><RedisImportPanel sessionId={sessionId} graph={graph} /></div>}
-            {opened.has('mysql') && (
-                <div className={cn(target !== 'mysql' && 'hidden')}>
-                    <MysqlExportPanel sessionId={sessionId} graph={graph} />
-                </div>
-            )}
-            {opened.has('mongo') && (
-                <div className={cn(target !== 'mongo' && 'hidden')}>
-                    <MongoExportPanel sessionId={sessionId} graph={graph} />
-                </div>
-            )}
-            {(['postgres', 'mssql'] as const).filter(d => opened.has(d)).map(d => <div key={d} className={cn(target !== d && 'hidden')}><SqlImportPanel dialect={d} sessionId={sessionId} graph={graph} /></div>)}
-        </section>
+                {opened.has('redis') && <div className={cn(target !== 'redis' && 'hidden')}><RedisImportPanel sessionId={sessionId} graph={graph} /></div>}
+                {opened.has('mysql') && (
+                    <div className={cn(target !== 'mysql' && 'hidden')}>
+                        <MysqlExportPanel sessionId={sessionId} graph={graph} />
+                    </div>
+                )}
+                {opened.has('mongo') && (
+                    <div className={cn(target !== 'mongo' && 'hidden')}>
+                        <MongoExportPanel sessionId={sessionId} graph={graph} />
+                    </div>
+                )}
+                {(['postgres', 'mssql'] as const).filter(d => opened.has(d)).map(d => <div key={d} className={cn(target !== d && 'hidden')}><SqlImportPanel dialect={d} sessionId={sessionId} graph={graph} /></div>)}
+            </section>
+        </PlanVisibleContext.Provider>
     )
 }

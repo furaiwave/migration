@@ -91,6 +91,7 @@ async function main() {
         apiRequests.push(request.method + ' ' + new URL(request.url).pathname);
         let data = session;
         let responseCode = 200;
+        if (request.url.includes('/rows?')) data = { total: 1, tableTotal: 1, offset: 0, rows: [{ recno: 1, values: { NAME: rawValue } }], letters: null, elapsedMs: 1 };
         if (request.url.includes('/mysql/plan')) data = { tables: [], foreignKeys: [], warnings: [], quality: [] };
         if (request.url.includes('/mongo/plan')) data = { collections: [], references: [], warnings: [], quality: [] };
         if (request.url.endsWith('/native/servers')) data = { servers: [{ id: 'local-pg', engine: 'postgres', label: 'PostgreSQL local test', host: '127.0.0.1', port: 5544, source: 'process', reachable: true, protocolConfirmed: true }], warnings: [] };
@@ -193,8 +194,9 @@ async function main() {
     await evaluate("(() => { const s = Array.from(document.querySelectorAll('select')).find(s => Array.from(s.options).some(o => o.value === 'local-pg')); s.value = 'local-pg'; s.dispatchEvent(new Event('change', { bubbles: true })); })()");
     await evaluate("Array.from(document.querySelectorAll('button')).find(b => b.textContent.includes('Use for import')).click()");
     await waitFor("document.body.innerText.includes('Selected: PostgreSQL local test')");
-    assert.equal(await evaluate("JSON.parse(localStorage.getItem('dbf-inspector:native-target')).servers.postgres.port"), 5544);
-    console.log('PASS: native discovery selects and remembers a local server before uploading files.');
+    // The chosen server is kept for this page only; hosts and logins never reach browser storage.
+    assert.equal(await evaluate("localStorage.getItem('dbf-inspector:native-target')"), null);
+    console.log('PASS: native discovery selects and remembers a local server (in page memory only) before uploading files.');
     await evaluate("Array.from(document.querySelectorAll('button')).find(b => b.textContent.includes('Network diagnostics')).click()");
     await waitFor("document.body.innerText.includes('Check time: 7 ms') && document.body.innerText.includes('Addresses: 127.0.0.1')");
     console.log('PASS: network diagnostics display TCP status, resolved addresses and elapsed time.');
@@ -213,25 +215,24 @@ async function main() {
       "transfer.items.add(new File(['skip'], 'notes.txt')); const input = document.querySelector('#source input[type=file]'); " +
       "input.files = transfer.files; input.dispatchEvent(new Event('change', { bubbles: true })); })()");
     await waitFor("document.body.innerText.includes('CLIENTS.dbf') && document.body.innerText.includes('.txt')");
-    await evaluate("(() => { const input = document.querySelector('#previewRows'); " +
-      "Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '37'); " +
-      "input.dispatchEvent(new Event('input', { bubbles: true })); })()");
     for (const code of codes) {
       await choose(code);
       const source = "Choose files";
       assert.equal(await evaluate('document.body.innerText.includes(' + JSON.stringify(catalog[source][code]) + ')'), true);
-      assert.equal(await evaluate("document.querySelector('#previewRows').value"), '37', code + ': preview setting retained');
       assert.equal(await evaluate("document.body.innerText.includes('CLIENTS.dbf')"), true, code + ': files retained');
       const notice = "Skipped {0} {1}: ";
       const prefix = (catalog[notice][code]).split('{')[0];
       assert.equal(await evaluate('document.body.innerText.includes(' + JSON.stringify(prefix) + ')'), true, code + ': notice updated');
     }
-    console.log('PASS: ten languages; file selection, preview setting and translated notices retained.');
+    console.log('PASS: ten languages; file selection and translated notices retained.');
     await choose('en');
     await evaluate("Array.from(document.querySelectorAll('button')).find((button) => button.textContent.includes('Open 1')).click()");
     await waitFor("document.body.innerText.includes('Relationships') && document.querySelector('input[type=password]') !== null");
     await evaluate("Array.from(document.querySelectorAll('button')).find((button) => button.textContent.trim() === 'Data').click()");
     await waitFor('document.body.innerText.includes(' + JSON.stringify(rawValue) + ')');
+    // Transfer plans are built only once that section is on screen.
+    assert.equal(apiRequests.some((r) => r.endsWith('/mysql/plan')), false, 'no plan while the transfer section is off screen');
+    await evaluate("document.querySelector('#transfer').scrollIntoView()");
     await waitFor("document.body.innerText.includes('clients')");
 
     const pgPanel = "Array.from(document.querySelectorAll('h3')).find(h => h.textContent.endsWith('PostgreSQL')).parentElement";
@@ -257,7 +258,7 @@ async function main() {
       assert.equal(await evaluate('document.body.innerText.includes(' + JSON.stringify(rawValue) + ')'), true, code + ': data unchanged');
       const source = "Relationships";
       assert.equal(await evaluate('document.body.innerText.includes(' + JSON.stringify(catalog[source][code]) + ')'), true, code + ': session labels');
-      assert.equal(await evaluate("localStorage.getItem('dbf-inspector:last-session')"), 'i18n-smoke');
+      assert.equal(await evaluate("localStorage.getItem('dbf-inspector:last-session')"), null, code + ': the session is not stored');
     }
     await choose('en');
     for (const label of ['Light theme', 'Dark theme']) {
@@ -278,7 +279,7 @@ async function main() {
     await waitFor("Array.from(document.querySelectorAll('header button')).find(button=>button.textContent.trim()==='New session')?.disabled === true");
     assert.equal(await evaluate("document.querySelector('[data-workspace-link=home]').getAttribute('aria-disabled') === 'true'"),true,'an active file import keeps its session and progress visible');
     await evaluate("Array.from(document.querySelectorAll('header button')).find(button=>button.textContent.trim()==='New session').click()");
-    assert.equal(await evaluate("localStorage.getItem('dbf-inspector:last-session')"),'i18n-smoke');
+    assert.equal(await evaluate("document.body.innerText.includes('CLIENTS.dbf')"),true,'New session is refused while the import runs');
     await waitFor('('+redisPanel+').innerText.includes("Written: 1; skipped: 0.")');
     assert.equal(redisPayloads.length,1);assert.equal(redisPayloads[0].uri,'redis://localhost:6379/0');assert.equal(redisPayloads[0].prefix,'data');assert.equal(redisPayloads[0].writeMode,'new');
     assert.equal((await evaluate("localStorage.getItem('dbf-inspector:native-target') || ''")).includes('redis://'),false);
@@ -335,19 +336,20 @@ async function main() {
     await evaluate("(() => { const s = " + targetSelect + "; s.value = 'mysql'; s.dispatchEvent(new Event('change', { bubbles: true })); })()");
     await choose('ja');
     await send('Page.reload');
-    await waitFor("document.documentElement.lang === 'ja' && document.body.innerText.includes('CLIENTS.dbf')");
+    await waitFor("document.documentElement.lang === 'ja' && !!document.querySelector('input[accept*=dbf]')");
     assert.equal(await evaluate("document.querySelector('select').value"), 'ja');
-    console.log('PASS: active session and data view retained; Japanese language and session restored after reload.');
+    assert.equal(await evaluate("document.body.innerText.includes('CLIENTS.dbf')"), false, 'the session is not restored after reload');
+    console.log('PASS: Japanese language kept after reload; the session is not (nothing about the work is stored).');
     assert.equal(await evaluate(isDark), true, 'dark theme restored after reload');
     assert.equal(await evaluate('document.documentElement.style.colorScheme'), 'dark');
     await clickTheme(catalog["Light theme"].ja);
     await waitFor('!' + isDark);
     await send('Page.reload');
-    await waitFor("document.querySelector('select')?.value === 'ja' && document.body.innerText.includes('CLIENTS.dbf')");
+    await waitFor("document.querySelector('select')?.value === 'ja' && !!document.querySelector('input[accept*=dbf]')");
     assert.equal(await evaluate(isDark), false, 'light theme restored after reload');
     assert.equal(await evaluate('document.documentElement.style.colorScheme'), 'light');
     assert.equal(await evaluate("localStorage.getItem('dbf-inspector:theme')"), 'light');
-    console.log('PASS: both themes persist after reload; switching themes retains the active session.');
+    console.log('PASS: both themes persist after reload.');
     assert.deepEqual(exceptions, []);
     console.log('PASS: no browser runtime exceptions.');
   } finally {

@@ -165,6 +165,53 @@ export interface ParseMultipleResult {
     readonly graph: DbfRelationshipGraph
 }
 
+/** One window of a table from GET /dbf/session/:id/file/:fileName/rows. */
+export interface DbfRowsQuery {
+    readonly offset: number
+    readonly limit: number
+    /** Text to look for; omitted shows every row. */
+    readonly search?: string
+    /** Column to search in; omitted searches every text, number and date column. */
+    readonly column?: string
+    readonly sort?: string
+    readonly dir?: 'asc' | 'desc'
+    /** A first-letter bucket from `letters`: a letter, '0-9' or '#'. */
+    readonly letter?: string
+    readonly letterColumn?: string
+    /** Alphabet order and letter case follow this language. */
+    readonly locale?: string
+}
+
+export interface DbfRowsResult {
+    /** Rows matching search and letter. */
+    readonly total: number
+    /** Live rows in the table. */
+    readonly tableTotal: number
+    readonly offset: number
+    /** recno is FoxPro's RECNO(): deleted records keep their numbers. */
+    readonly rows: ReadonlyArray<{ readonly recno: number; readonly values: Readonly<Record<string, string | null>> }>
+    readonly letters: ReadonlyArray<{ readonly letter: string; readonly count: number }> | null
+    readonly elapsedMs: number
+}
+
+/** GET /dbf/privacy/running: jobs the server still runs, so a reloaded page can reattach. */
+export interface RunningWork {
+    readonly fileImports: ReadonlyArray<{ readonly sessionId: string; readonly engine: string; readonly jobId: string }>
+    readonly migrationJob: string | null
+}
+
+/** POST /dbf/privacy/clear: what the server removed. */
+export interface PrivacyClearResult {
+    readonly sessions: number
+    readonly jobs: number
+    /** Which engine overwrote the files before deleting them. */
+    readonly engine: 'rust' | 'node'
+    readonly files: number
+    readonly bytes: number
+    /** Entries that could not be removed now; retried when the app exits. */
+    readonly failed: number
+}
+
 export interface AddManualRelationshipInput {
     readonly sessionId: string
     readonly sourceFile: string

@@ -9,10 +9,13 @@ function environment(initial, blocked = false) {
   const storage = new Map(initial === undefined ? [] : [[KEY, JSON.stringify(initial)]]);
   const module = {exports:{}};
   const compiled = ts.transpileModule(readFileSync(path.join(__dirname, '../src/lib/fileImportJobs.ts'), 'utf8'), {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
-  vm.runInNewContext(compiled, {module, exports:module.exports, localStorage:{
+  // Job references live in page memory (never browser storage); the mock stands in for it.
+  const pageMemory = {
     getItem(key) {if(blocked)throw new Error('Storage blocked');return storage.get(key) ?? null;},
     setItem(key, value) {if(blocked)throw new Error('Storage blocked');storage.set(key,value);},
-  }});
+  };
+  vm.runInNewContext(compiled, {module, exports:module.exports, require:id=>{assert.equal(id,'./pageMemory');return {pageMemory};},
+    localStorage:{getItem(){throw new Error('job references must not reach localStorage');},setItem(){throw new Error('job references must not reach localStorage');}}});
   return {store:module.exports, storage};
 }
 test('job persistence contains only IDs and engine, never connection data or server payloads', () => {

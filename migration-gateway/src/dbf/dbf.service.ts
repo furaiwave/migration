@@ -10,7 +10,12 @@ import { memoFormatOf } from '../memo';
 import { cdxFileOf } from '../cdx';
 import { DbfSessionService } from './dbf-session.service';
 import { DbfRelationshipService } from './dbf.relationship.service';
-import { parseTable, toPreview, type DbfFilePreview } from './dbf-parse';
+import {
+  DEFAULT_PREVIEW_ROWS,
+  parseTable,
+  toPreview,
+  type DbfFilePreview,
+} from './dbf-parse';
 import {
   IndexSource,
   MemoSource,
@@ -51,7 +56,7 @@ export class DbfService {
 
   parseMultipleFiles(
     files: UploadedDbfFile[],
-    previewRows: number = 100000,
+    previewRows: number = DEFAULT_PREVIEW_ROWS,
   ): ParseMultipleResult {
     if (
       files.reduce((size, file) => size + file.buffer.length, 0) >

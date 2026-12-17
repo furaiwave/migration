@@ -1,7 +1,7 @@
 // Electron main process: starts the API + client server in this process and shows it in a window.
 const path = require('node:path')
 const fs = require('node:fs')
-const { app, BrowserWindow, Menu, dialog, shell } = require('electron')
+const { app, BrowserWindow, Menu, dialog, shell, session } = require('electron')
 
 const { productName } = require('./package.json')
 // Preserve the existing desktop profile when changing the public product name.
@@ -10,6 +10,17 @@ fs.mkdirSync(profilePath, { recursive: true })
 app.setPath('userData', profilePath)
 
 const PREFERRED_PORT = 47300
+
+// Chromium keeps its own copies on disk (HTTP cache, IndexedDB, Cache Storage). The app writes no
+// data there and API responses are sent with no-store, but whatever an earlier version or a stray
+// response left is removed at start and on exit. localStorage holds only display preferences.
+async function clearBrowserTraces() {
+    const browser = session.defaultSession
+    await Promise.allSettled([
+        browser.clearCache(),
+        browser.clearStorageData({ storages: ['indexdb', 'cachestorage', 'serviceworkers', 'shadercache', 'filesystem', 'websql'] }),
+    ])
+}
 
 // One window for the whole app; a second launch brings it to front instead.
 if (!app.requestSingleInstanceLock()) {
@@ -25,7 +36,9 @@ if (!app.requestSingleInstanceLock()) {
     })
 
     async function start() {
-        // Uploaded tables are kept per user (the server reads this when it loads).
+        await clearBrowserTraces()
+        // Temporary copies of uploaded tables while the app runs; the server wipes them (overwrite,
+        // then delete) when a session ends, on exit, and on the next start after a crash.
         process.env.DBF_SESSION_DIR ??= path.join(app.getPath('userData'), 'sessions')
         process.env.DBF_CONNECTOR_BIN = path.join(app.isPackaged ? process.resourcesPath : path.join(__dirname, 'app'), 'native', process.platform === 'win32' ? 'db-connector.exe' : 'db-connector')
         const { startApp } = require('./app/server.cjs')
@@ -83,5 +96,8 @@ if (!app.requestSingleInstanceLock()) {
         })
 
     app.on('window-all-closed', () => app.quit())
-    require('./graceful-quit.cjs').installGracefulQuit(app, () => host?.close())
+    // Closing the server wipes the temporary folder; then the browser's own traces go too.
+    require('./graceful-quit.cjs').installGracefulQuit(app, async () => {
+        try { await host?.close() } finally { await clearBrowserTraces() }
+    })
 }

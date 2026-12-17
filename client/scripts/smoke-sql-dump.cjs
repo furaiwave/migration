@@ -82,9 +82,6 @@ async function main() {
     await waitFor("document.querySelector('article button[aria-pressed=true]')?.textContent === 'child'");
     assert.equal(await evaluate("document.querySelectorAll('article strong[title=\"Foreign key\"]').length"), 1);
 
-    // Reload restores the original dump and selected table without uploading SQL.
-    await waitFor("!!document.querySelector('[data-session-save=saved]')");
-    await send('Page.reload', {ignoreCache:true});
     await waitFor("document.querySelector('article button[aria-pressed=true]')?.textContent === 'child'");
     assert.equal(await evaluate("document.querySelectorAll('article').length"), 2);
 
@@ -94,8 +91,6 @@ async function main() {
     await waitFor("document.querySelectorAll('article').length === 1");
     assert.equal(await evaluate("document.querySelectorAll('svg[role=group] g[role=button]').length"), 1);
     assert.equal(await evaluate("document.querySelectorAll('svg[role=group] > path').length"), 0);
-    await waitFor("!!document.querySelector('[data-session-save=saved]')");
-    await send('Page.reload', {ignoreCache:true});
     await waitFor("document.querySelector('input[type=search]')?.value === 'unrelated'");
     assert.equal(await evaluate("document.querySelectorAll('article').length"), 1);
     await filter('does-not-exist');
@@ -155,8 +150,6 @@ async function main() {
     await waitFor("document.querySelectorAll('article').length === 2");
     assert.equal(await evaluate("document.querySelectorAll('svg[role=group] > path').length"), 0);
     const format = async value => evaluate("(()=>{const input=document.querySelector('input[accept*=sql]').closest('section').querySelector('select');input.value=" + JSON.stringify(value) + ";input.dispatchEvent(new Event('change',{bubbles:true}));})()");
-    await waitFor("!!document.querySelector('[data-session-save=saved]')");
-    await send('Page.reload',{ignoreCache:true});
     await waitFor("document.querySelectorAll('article').length === 2");
     assert.equal(await evaluate("document.body.innerText.includes('schema.sql')"),true);
     await format('sqlite');
@@ -192,9 +185,17 @@ async function main() {
     await evaluate("(()=>{const input=document.querySelector('input[accept*=sql]');const transfer=new DataTransfer();transfer.items.add(new File(['CREATE TABLE dropped_file(id int);'],'dropped.sql',{type:'application/sql'}));input.closest('.workspace-dump-upload').dispatchEvent(new DragEvent('drop',{dataTransfer:transfer,bubbles:true,cancelable:true}));})()");
     await waitFor("Array.from(document.querySelectorAll('article button')).some(table=>table.textContent==='dropped_file')");
 
+    // Nothing survives F5: no workspace, files, results or job references in any browser store.
+    await send('Page.reload',{ignoreCache:true});
+    await waitFor("!!document.querySelector('[data-session-save=memory]')");
+    assert.deepEqual(await evaluate("indexedDB.databases().then(list=>list.map(d=>d.name))"),[],'no IndexedDB database');
+    assert.equal(await evaluate('sessionStorage.length'),0,'sessionStorage is empty');
+    assert.deepEqual(await evaluate('Object.keys(localStorage).filter(k=>![\'dbf-inspector:language:v2\',\'dbf-inspector:theme\',\'dbf-inspector:database-workspace-mode\',\'dbf-inspector:export-target\',\'data-migrator:sql-connections\'].includes(k))'),[],'localStorage holds preferences only');
+    await waitFor("!!document.querySelector('input[accept*=sql]')");
+    assert.equal(await evaluate("document.body.innerText.includes('dropped.sql')"),false,'F5 forgets the dump');
     assert.deepEqual(requests, []);
     assert.deepEqual(errors, []);
-    console.log('PASS: SQL dump upload, filtering, format changes, unresolved cross-schema links, ALTER/DROP snapshots, localization, cancellation, worker cleanup and decoding errors; no uploads or browser exceptions.');
+    console.log('PASS: F5 starts clean; SQL dump upload, filtering, format changes, unresolved cross-schema links, ALTER/DROP snapshots, localization, cancellation, worker cleanup and decoding errors; no uploads or browser exceptions.');
   } finally {
     if (socket) socket.close();
     if (browser) browser.kill();

@@ -98,9 +98,9 @@ Quality reports include total issue, duplicate-key and orphan counts, at most 10
 - Disk-backed SQLite indexes use a 16 MiB page cache and file-based temporary storage.
 - Original snapshots plus an index and/or export require additional disk space. Memory is bounded by current rows, driver batches, the SQLite cache and a Parquet row group.
 - Intermediate snapshots/indexes/manifests are deleted before the job is published as finished. A successful export remains downloadable for one hour; downloading renews that deadline.
-- Reports/job IDs live in server memory. Restarting the gateway expires them. Abandoned job directories older than 24 hours are swept at startup.
+- Reports/job IDs live in server memory. Restarting the gateway expires them. Job directories left by a previous run are overwritten and deleted at startup; finished exports are wiped after their download hour or by **Clear data**.
 - Connection secrets travel through memory/stdin, never connector arguments or manifests. Row snapshots contain the selected source data and live in private temporary job directories.
-- Stop aborts readers and terminates the Rust child. It does not write to source/target databases. Reload restores drafts and polls a remembered job ID; it never starts another operation automatically.
+- Stop aborts readers and terminates the Rust child. It does not write to source/target databases. Nothing is kept across a reload: drafts and job IDs live in page memory, and a reload never starts another operation.
 
 ## HTTP API
 

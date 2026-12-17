@@ -22,7 +22,8 @@
   border: 1px solid var(--border);
   overflow: hidden;
   min-height: 600px;
-  height: calc(100svh - 292px);
+  /* Viewport minus the page heading and the activity dock (and the top bar on narrow screens). */
+  height: calc(100svh - var(--sticky-top, 0px) - 184px);
   background: var(--card);
 }
 .sql-sidebar {
@@ -451,6 +452,39 @@
   flex: 1;
   font-size: 10px;
   color: var(--muted-foreground);
+}
+.sql-result-letters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+  padding: 0 12px 10px;
+}
+.sql-result-letters select {
+  height: 26px;
+  margin-right: 4px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  background: var(--background);
+  color: var(--foreground);
+  font-size: 11px;
+}
+.sql-result-letters button {
+  min-width: 26px;
+  height: 26px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  background: var(--background);
+  font-size: 11px;
+  font-weight: 500;
+}
+.sql-result-letters button:hover {
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+}
+.sql-result-letters button[aria-pressed="true"] {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: var(--primary-foreground);
 }
 .sql-grid-viewport {
   height: 360px;

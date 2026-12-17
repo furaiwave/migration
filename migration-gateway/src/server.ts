@@ -38,6 +38,25 @@ const CONTENT_TYPES: Readonly<Record<string, string>> = {
   '.txt': 'text/plain; charset=utf-8',
 };
 
+/**
+ * The page may talk only to the address it came from: no third-party scripts, styles, fonts or
+ * connections, so table data cannot be sent anywhere else, even by injected markup.
+ * 'wasm-unsafe-eval' lets the offline SQL engines (sql.js, PGlite) compile their WebAssembly.
+ */
+export const CONTENT_SECURITY_POLICY = [
+  "default-src 'self'",
+  "script-src 'self' 'wasm-unsafe-eval'",
+  "connect-src 'self'",
+  "img-src 'self' data: blob:",
+  "style-src 'self' 'unsafe-inline'",
+  "font-src 'self' data:",
+  "worker-src 'self' blob:",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "frame-ancestors 'none'",
+].join('; ');
+
 function serveClient(files: ClientFiles) {
   return (req: Request, res: Response, next: NextFunction) => {
     if (req.method !== 'GET' && req.method !== 'HEAD') return next();
@@ -47,6 +66,10 @@ function serveClient(files: ClientFiles) {
     const body = files(urlPath);
     if (!body) return next();
     const ext = urlPath.slice(urlPath.lastIndexOf('.')).toLowerCase();
+    res.setHeader('Content-Security-Policy', CONTENT_SECURITY_POLICY);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader(
       'Content-Type',
       CONTENT_TYPES[ext] ?? 'application/octet-stream',
@@ -69,6 +92,15 @@ export async function startServer(options: ServerOptions) {
   );
   app.enableShutdownHooks();
   if (options.access) app.use(webAccess(options.access));
+  // Table rows, plans and statuses must never land in a browser's disk cache.
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    if (req.path === '/dbf' || req.path.startsWith('/dbf/')) {
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Referrer-Policy', 'no-referrer');
+    }
+    next();
+  });
   const origins = options.origins;
 
   app.useGlobalPipes(

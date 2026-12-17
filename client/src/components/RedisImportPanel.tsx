@@ -2,7 +2,8 @@ import {useSessionState,useHasSessionDraft} from '@/state/hooks';
 import { useFileImportRecovery } from '@/hooks/useFileImportRecovery';
 import { trackStartedFileImport } from '@/lib/fileImportJobs';
 import { useImportActivity } from '@/lib/importActivity';
-import { useEffect, useState } from "react";
+import { useContext, useEffect, useState } from "react";
+import { PlanVisibleContext } from "@/lib/planVisibility";
 import { translate } from "@/i18n";
 import { apiRequest } from "@/client/client";
 import { useApiMutation } from "@/hooks/useApiMutation";
@@ -67,6 +68,7 @@ export function RedisImportPanel({
   const planRun = useApiMutation(prepare);
   const run = useApiMutation(begin);
   const { mutate: loadPlan } = planRun;
+  const planVisible = useContext(PlanVisibleContext);
   const [plan, setPlan] = useState<{
     key: string;
     graph: DbfRelationshipGraph;
@@ -106,7 +108,7 @@ export function RedisImportPanel({
     options.ttlSeconds >= 0 &&
     options.ttlSeconds <= 2147483647;
   useEffect(() => {
-    if (!valid) return;
+    if (!valid || !planVisible) return;
     let active = true;
     const timer = setTimeout(() => {
       void loadPlan({ sessionId, options: JSON.parse(key)[1] as RedisOptions })
@@ -119,7 +121,7 @@ export function RedisImportPanel({
       active = false;
       clearTimeout(timer);
     };
-  }, [key, graph, sessionId, loadPlan, valid]);
+  }, [key, graph, sessionId, loadPlan, valid, planVisible]);
   useEffect(() => {
     if (!job || job.state !== "running") return;
     let active = true;

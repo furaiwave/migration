@@ -182,6 +182,17 @@ async function main() {
     assert.equal(queryCount(),beforeFilter);
     await evaluate("(()=>{const i=document.querySelector('.sql-result-tools input');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(i,'');i.dispatchEvent(new Event('input',{bubbles:true}));})()");
     await waitFor("document.querySelector('.sql-grid-viewport').getAttribute('aria-rowcount') === '5001'");
+    // First-letter filter over the loaded rows, on a chosen column.
+    await evaluate("Array.from(document.querySelectorAll('.sql-result-tools button')).find(b=>b.getAttribute('aria-pressed')!==null).click()");
+    await waitFor("!!document.querySelector('.sql-result-letters select')");
+    await evaluate("(()=>{const s=document.querySelector('.sql-result-letters select');s.value='3';s.dispatchEvent(new Event('change',{bubbles:true}));})()");
+    await waitFor("Array.from(document.querySelectorAll('.sql-result-letters button')).map(b=>b.textContent).join(',')==='All,A,P'");
+    await evaluate("Array.from(document.querySelectorAll('.sql-result-letters button')).find(b=>b.textContent==='A').click()");
+    await waitFor("document.querySelector('.sql-grid-viewport').getAttribute('aria-rowcount') === '1668'");
+    await evaluate("Array.from(document.querySelectorAll('.sql-result-letters button')).find(b=>b.textContent==='P').click()");
+    await waitFor("document.querySelector('.sql-grid-viewport').getAttribute('aria-rowcount') === '3334'");
+    await evaluate("Array.from(document.querySelectorAll('.sql-result-tools button')).find(b=>b.getAttribute('aria-pressed')!==null).click()");
+    await waitFor("document.querySelector('.sql-grid-viewport').getAttribute('aria-rowcount') === '5001' && !document.querySelector('.sql-result-letters')");
     await evaluate("(()=>{const e=document.querySelector('.sql-grid-viewport');e.scrollTop=100000;e.scrollLeft=1200;e.dispatchEvent(new Event('scroll'));})()");
     await waitFor("Number(document.querySelector('.sql-grid-row').getAttribute('aria-rowindex')) > 3000");
     assert.ok(await evaluate("document.querySelectorAll('.sql-grid-row [role=gridcell]').length")<1000);
@@ -333,12 +344,7 @@ async function main() {
     await key('Enter','Enter',13,2);
     await expectCell('2');
 
-    // Restored dump bytes remain executable locally, but reload never repeats SQL.
     await setSql('SELECT * FROM "order.lines";');
-    await waitFor("!!document.querySelector('[data-session-save=saved]')");
-    await send('Page.reload', {ignoreCache:true});
-    await waitFor("document.querySelector('.sql-workspace-heading p')?.textContent==='mysql.sql' && document.querySelector('.cm-content')?.innerText.includes('SELECT * FROM') && !document.querySelector('.sql-query-toolbar button').disabled");
-    assert.equal(await evaluate("!!document.querySelector('.sql-grid-row [role=gridcell]')"), false, 'reload restores drafts without replaying queries or persisting SQL results');
     assert.equal(queryCount(), beforeDumpQueries);
     await evaluate("document.querySelector('.cm-content').focus()");
     await key('Enter','Enter',13,2);
@@ -358,8 +364,18 @@ async function main() {
     await sleep(100);
     assert.equal(await evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1"),true,'editor fits a narrow viewport');
     await captureUI('sql-editor-mobile',390,844);
+    // Nothing survives F5: no workspace, files, results or job references in any browser store.
+    await send('Page.reload',{ignoreCache:true});
+    await waitFor("!!document.querySelector('[data-session-save=memory]')");
+    assert.deepEqual(await evaluate("indexedDB.databases().then(list=>list.map(d=>d.name))"),[],'no IndexedDB database');
+    assert.equal(await evaluate('sessionStorage.length'),0,'sessionStorage is empty');
+    assert.deepEqual(await evaluate('Object.keys(localStorage).filter(k=>![\'dbf-inspector:language:v2\',\'dbf-inspector:theme\',\'dbf-inspector:database-workspace-mode\',\'dbf-inspector:export-target\',\'data-migrator:sql-connections\'].includes(k))'),[],'localStorage holds preferences only');
+    await waitFor("!!document.querySelector('.cm-content')");
+    assert.equal(await evaluate("document.querySelector('.sql-workspace-heading p')?.textContent==='mysql.sql'"),false,'F5 forgets the dump');
+    assert.equal(await evaluate("!!document.querySelector('.sql-grid-row [role=gridcell]')"),false,'F5 keeps no SQL results');
+    assert.equal(queryCount(), beforeDumpQueries, 'offline dump queries and F5 send no SQL to a server');
     assert.deepEqual(errors,[]);
-    console.log('PASS: SQL editor connection and credential privacy; Ctrl+Enter selection, tab state, completion, 5000x16 results with '+rendered+' rendered cells, virtual scrolling, exact exports, Unicode, errors, cancellation, files, live tree browsing and offline PostgreSQL, SQLite and MySQL dump queries.');
+    console.log('PASS: F5 starts clean without repeating SQL; SQL editor connection and credential privacy; Ctrl+Enter selection, tab state, completion, 5000x16 results with '+rendered+' rendered cells, virtual scrolling, exact exports, Unicode, errors, cancellation, files, live tree browsing and offline PostgreSQL, SQLite and MySQL dump queries.');
 
   } finally {
     for(const timer of delayed)clearTimeout(timer);

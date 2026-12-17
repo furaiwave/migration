@@ -1,4 +1,13 @@
-import { ArrowRight, ArrowRightLeft, ArrowUpRight, Files } from "lucide-react";
+import {
+  ArrowRight,
+  ArrowRightLeft,
+  ArrowUpRight,
+  Braces,
+  FileCode2,
+  Files,
+  ShieldCheck,
+  SquareTerminal,
+} from "lucide-react";
 import { translate } from "@/i18n";
 import {
   followWorkspaceLink,
@@ -35,6 +44,33 @@ const workflows = [
       "Move data from an old server to a newer version of the same database engine.",
   },
 ] as const;
+const tools = [
+  {
+    page: "editor",
+    icon: SquareTerminal,
+    title: "SQL editor",
+    description: "Write SQL, explore tables, inspect results.",
+  },
+  {
+    page: "dump",
+    icon: FileCode2,
+    title: "SQL dump",
+    description: "Open a .sql dump and browse it without a server.",
+  },
+  {
+    page: "graphql",
+    icon: Braces,
+    title: "GraphQL",
+    description:
+      "Query the database API, inspect its schema and manage migration jobs.",
+  },
+  {
+    page: "tools",
+    icon: ShieldCheck,
+    title: "Data tools",
+    description: "Inspect files, compare databases and export exact values.",
+  },
+] as const;
 export function WorkspaceHome({
   locked,
   onNavigate,
@@ -51,6 +87,7 @@ export function WorkspaceHome({
           {translate("Choose what to move and where to send it.")}
         </p>
       </div>
+      <h3 className="workspace-home-group">{translate("Migration")}</h3>
       <div className="workspace-scenarios">
         {workflows.map(({ page, icon: Icon, title, from, to, description }) => (
           <a
@@ -80,6 +117,31 @@ export function WorkspaceHome({
               {translate("Open workspace")}
               <ArrowRight aria-hidden="true" />
             </span>
+          </a>
+        ))}
+      </div>
+      <h3 className="workspace-home-group">{translate("Tools")}</h3>
+      <div className="workspace-tools">
+        {tools.map(({ page, icon: Icon, title, description }) => (
+          <a
+            key={page}
+            href={workspaceHref(page)}
+            className="workspace-tool"
+            data-tool={page}
+            aria-disabled={locked || undefined}
+            tabIndex={locked ? -1 : undefined}
+            onClick={(event) =>
+              followWorkspaceLink(event, page, locked, onNavigate)
+            }
+          >
+            <span className="workspace-tool-icon">
+              <Icon aria-hidden="true" />
+            </span>
+            <span className="min-w-0">
+              <strong>{translate(title)}</strong>
+              <small>{translate(description)}</small>
+            </span>
+            <ArrowRight aria-hidden="true" className="workspace-tool-arrow" />
           </a>
         ))}
       </div>

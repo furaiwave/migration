@@ -35,7 +35,7 @@ A database on the user's computer is reachable from the cloud only through a con
 
 ## Data and restarts
 
-- The sessions volume stores table files, memo files, CDX indexes and session metadata. Data survives container recreation. Inactive sessions are retained for one day; cleanup runs on startup and new uploads.
+- The sessions volume holds temporary copies of uploaded table, memo and CDX files only while their session exists. Nothing is restored after a restart: on startup, shutdown, a new upload, page close, two idle hours or **Clear data**, the files are overwritten and deleted (see Privacy in README.md). Do not point `DBF_SESSION_DIR` at a folder used for anything else; only the app's own entries are wiped, but the folder is not meant for other files.
 - Database passwords stay in form/running-task memory and are not saved in session metadata. Caddy certificates are stored in caddy_data; caddy_config holds its working configuration.
 - Import states stay in server memory. Do not update or restart the application during a transfer. After an interrupted import, inspect the destination before retrying: MySQL/MongoDB may contain partial changes. A new instance does not resume the task automatically.
 - Run one application replica. Multiple processes do not synchronize jobs or session changes.

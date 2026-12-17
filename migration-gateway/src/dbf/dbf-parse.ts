@@ -13,6 +13,13 @@ import type { DbfRecordCount } from '../types/dbf-field.types';
 import type { DbfIndexInfo, DbfParseResult } from '../types/dbf-result.types';
 import type { IndexSource, MemoSource } from '../types/dbf-session.types';
 
+/**
+ * Rows parsed up front for the upload response. The data grid pages through the table itself
+ * (GET /dbf/session/:id/file/:fileName/rows), so a large preview only costs time and memory.
+ */
+export const MAX_PREVIEW_ROWS = 500;
+export const DEFAULT_PREVIEW_ROWS = 20;
+
 /** What the client gets for one table: header, a few rows and how its text is decoded. */
 export interface DbfFilePreview {
   readonly fileName: string;
@@ -57,7 +64,12 @@ export function parseTable(
 ): DbfParseResult {
   try {
     const reader = memo ? openMemo(memo.buffer, memo.format) : null;
-    const raw = parseDbfBuffer(dbf, previewRows, reader, encoding);
+    const raw = parseDbfBuffer(
+      dbf,
+      Math.min(previewRows, MAX_PREVIEW_ROWS),
+      reader,
+      encoding,
+    );
     const rh = raw.header;
 
     const tableFlags: DbfTableFlags = {

@@ -8,47 +8,21 @@ import {
 } from '@nestjs/common';
 import type { Request } from 'express';
 import type { StorageEngine } from 'multer';
-import {
-  createWriteStream,
-  mkdirSync,
-  readdirSync,
-  statSync,
-  unlinkSync,
-} from 'node:fs';
-import { unlink } from 'node:fs/promises';
+import { createWriteStream, mkdirSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import * as os from 'node:os';
 import * as path from 'node:path';
 import { Transform, pipeline } from 'node:stream';
 import { finalize } from 'rxjs';
 import { MAX_MIGRATION_BYTES } from '../migration/limits';
+import { UPLOAD_ROOT } from '../privacy/temp-root';
+import { wipeFile } from '../privacy/secure-wipe';
 
-export const SESSION_ROOT = path.resolve(
-  process.env.DBF_SESSION_DIR ??
-    path.join(os.tmpdir(), 'dbf-inspector-sessions'),
-);
-export const UPLOAD_ROOT = path.join(SESSION_ROOT, '.uploads');
-const uploadName = /^[0-9a-f-]{36}\.(?:upload|scan)$/;
+export { SESSION_ROOT, UPLOAD_ROOT } from '../privacy/temp-root';
 const uploads = new WeakMap<Request, { bytes: number; paths: Set<string> }>();
 
+/** Staged bytes of a failed or superseded upload are overwritten before they are deleted. */
 async function remove(file: string) {
-  try {
-    await unlink(file);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-  }
-}
-
-export function sweepAbandonedUploads(cutoff: number) {
-  try {
-    for (const entry of readdirSync(UPLOAD_ROOT, { withFileTypes: true })) {
-      if (!entry.isFile() || !uploadName.test(entry.name)) continue;
-      const file = path.join(UPLOAD_ROOT, entry.name);
-      if (statSync(file).mtimeMs < cutoff) unlinkSync(file);
-    }
-  } catch {
-    /* A missing staging directory or pending cleanup is safe. */
-  }
+  await wipeFile(file);
 }
 
 /** Stream multipart files to staging on the same volume as persisted sessions. */

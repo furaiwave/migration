@@ -25,6 +25,9 @@ let starts = 0;
 let allowStart = false;
 let stops = 0;
 let migrationPolls = 0;
+/** What the fake server reports as running: jobs neither finished, cancelled nor missing. */
+let serverJobs = [];
+let serverMigrationJob = null;
 const errors = [];
 let browser, socket, send;
 function status(engine, state) {
@@ -83,7 +86,8 @@ async function main() {
           else data=status(engine,finished.has(engine)?'done':'running');
         }
       }
-      else if(request.method==='POST'&&/\/import$/.test(route)){starts++;if(allowStart){data=status('mysql','running');code=202;}else{code=500;data={message:'Unexpected repeated import'};}}
+      else if(request.method==='POST'&&/\/import$/.test(route)){starts++;if(allowStart){data=status('mysql','running');code=202;serverJobs=[{sessionId,engine:'mysql',jobId:'resume-mysql'}];}else{code=500;data={message:'Unexpected repeated import'};}}
+      else if(route==='/dbf/privacy/running')data={fileImports:serverJobs.filter(ref=>!finished.has(ref.engine)&&!missing.has(ref.engine)),migrationJob:serverMigrationJob};
       else if(route.includes('/mysql/plan'))data={database:null,tables:[],foreignKeys:[],warnings:[],quality:[]};
       else if(route.includes('/mongo/plan'))data={database:null,collections:[],references:[],warnings:[],quality:[]};
       else if(route.includes('/sql/')&&route.endsWith('/plan'))data={database:'',tables:[],foreignKeys:[],warnings:[],quality:[]};
@@ -100,11 +104,13 @@ async function main() {
     await send('Fetch.enable',{patterns:[{urlPattern:'http://127.0.0.1:*/dbf/*',requestStage:'Request'}]});
     await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false});
     let navigation=0;
-    const open=async(refs,oldDatabaseJob=false)=>{
-      const source="localStorage.clear();localStorage.setItem('dbf-inspector:language:v2','en');localStorage.setItem('dbf-inspector:last-session','resume-session');localStorage.setItem('dbf-inspector:export-target','redis');localStorage.setItem('dbf-inspector:native-target',JSON.stringify({active:'redis',servers:{}}));localStorage.setItem("+JSON.stringify(KEY)+","+JSON.stringify(JSON.stringify(refs))+");"+(oldDatabaseJob?"localStorage.setItem('dbf-inspector:database-migration-job','completed-database-job');":"");
+    const open=async(refs,oldDatabaseJob=false,expectTransfer=true)=>{
+      // The browser keeps nothing: the page learns about running jobs from the server, as after a real reload.
+      serverJobs=refs;serverMigrationJob=oldDatabaseJob?'completed-database-job':null;
+      const source="localStorage.clear();localStorage.setItem('dbf-inspector:language:v2','en');localStorage.setItem('dbf-inspector:export-target','redis');";
       const added=await send('Page.addScriptToEvaluateOnNewDocument',{source});
       await send('Page.navigate',{url:url+'/?case='+(++navigation)});
-      await waitFor("document.querySelector('#transfer') !== null");
+      await waitFor(expectTransfer?"document.querySelector('#transfer') !== null":"!!document.querySelector('input[accept*=dbf]')");
       await send('Page.removeScriptToEvaluateOnNewDocument',{identifier:added.identifier});
     };
     const reference=engine=>({sessionId,engine,jobId:'resume-'+engine});
@@ -130,7 +136,7 @@ async function main() {
       await waitFor(resetButton+'?.disabled === true');
       assert.ok(polls.get(engine)>beforeReload,'reload reconnects to the running job');
       assert.equal(await evaluate("Array.from(document.querySelectorAll('input[type=password]')).every(input=>!input.value.includes('browser-secret'))"),true);
-      assert.deepEqual(await evaluate('JSON.parse(localStorage.getItem('+JSON.stringify(KEY)+'))'),[reference(engine)]);
+      assert.equal(await evaluate('localStorage.getItem('+JSON.stringify(KEY)+')'),null,'job references never reach browser storage');
       assert.equal(starts,0,'recovery never starts a duplicate import');
       if(engine==='mysql'){
         await evaluate(stopButtons+'[0].click()');
@@ -141,21 +147,22 @@ async function main() {
         await waitFor(resetButton+'?.disabled === false');
         await waitFor("document.querySelector('#transfer [role=status]')?.textContent.includes('done') || document.querySelector('#transfer').textContent.includes('completed')");
       }
-      assert.deepEqual(await evaluate('JSON.parse(localStorage.getItem('+JSON.stringify(KEY)+'))'),[],'terminal states clear the resume reference');
+      assert.equal(await evaluate('localStorage.getItem('+JSON.stringify(KEY)+')'),null);
       const after=polls.get(engine);
       await send('Page.reload');
-      await waitFor("document.querySelector('#transfer') !== null");
-      await waitFor(resetButton+'?.disabled === false');
+      // Once the job has finished, nothing ties the page to it: a reload starts clean.
+      await waitFor("!!document.querySelector('input[accept*=dbf]')");
       await sleep(150);
+      assert.equal(await evaluate("document.querySelector('#transfer')"),null,'a finished session is not reopened');
       assert.equal(polls.get(engine),after,'finished imports are not polled after reload');
-      console.log('PASS: '+engine+' reconnects after reload, retains cancellation, clears terminal state and starts no duplicate write.');
+      console.log('PASS: '+engine+' reconnects after reload through the server (nothing in browser storage), retains cancellation and starts no duplicate write.');
     }
+    // A job the server no longer has is simply not reported: the page starts clean and polls nothing.
     missing.add('redis');
-    await open([reference('redis')]);
-    await waitFor("document.querySelector('#transfer [role=alert]')?.textContent.includes('The server no longer has this import status.')");
-    await waitFor(resetButton+'?.disabled === false');
-    assert.deepEqual(await evaluate('JSON.parse(localStorage.getItem('+JSON.stringify(KEY)+'))'),[]);
-    const redisPolls=polls.get('redis');await sleep(250);assert.equal(polls.get('redis'),redisPolls,'missing jobs are not retried');
+    const redisPolls=polls.get('redis');
+    await open([reference('redis')],false,false);
+    await sleep(250);assert.equal(polls.get('redis'),redisPolls,'missing jobs are not polled');
+    assert.equal(await evaluate("document.querySelector('#transfer')"),null);
     missing.clear();finished.delete('mysql');finished.delete('mongo');
     await open([reference('mysql'),reference('mongo')]);
     await waitFor(stopButtons+'.length === 2');
@@ -164,14 +171,16 @@ async function main() {
     assert.equal(await evaluate(resetButton+'.disabled'),true,'a hidden running engine keeps the session locked');
     finished.add('mongo');
     await waitFor(resetButton+'?.disabled === false');
-    assert.deepEqual(await evaluate('JSON.parse(localStorage.getItem('+JSON.stringify(KEY)+'))'),[]);
-    const beforeOther=polls.get('mysql');
-    await open([{...reference('mysql'),sessionId:'other-session'}]);
-    await waitFor(resetButton+'?.disabled === false');
-    await sleep(150);assert.equal(polls.get('mysql'),beforeOther,'another session is never resumed');
+    assert.equal(await evaluate('localStorage.getItem('+JSON.stringify(KEY)+')'),null);
     assert.equal(starts,0);
     allowStart=true;finished.delete('mysql');
-    await open([]);
+    await open([],false,false);
+    // Nothing running and nothing stored: open the source by uploading, as a user would.
+    await evaluate("(() => {const input=document.querySelector('input[accept*=dbf]');const transfer=new DataTransfer();transfer.items.add(new File(['fixture'],'CLIENTS.DBF'));input.files=transfer.files;input.dispatchEvent(new Event('change',{bubbles:true}));})()");
+    await waitFor("Array.from(document.querySelectorAll('button')).some(b=>b.textContent.trim()==='Open 1 table' && !b.disabled)");
+    await evaluate("Array.from(document.querySelectorAll('button')).find(b=>b.textContent.trim()==='Open 1 table').click()");
+    await waitFor("document.querySelector('#transfer') !== null");
+    await evaluate("document.querySelector('#transfer').scrollIntoView()");
     await evaluate("(() => {const select=document.querySelector('#transfer .workspace-target-heading select');select.value='mysql';select.dispatchEvent(new Event('change',{bubbles:true}));})()");
     await waitFor("document.querySelector('#mysqlDatabase') !== null");
     const input=async(selector,value)=>evaluate("(() => {const element=document.querySelector("+JSON.stringify(selector)+");Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(element,"+JSON.stringify(value)+");element.dispatchEvent(new Event('input',{bubbles:true}));})()");
@@ -183,18 +192,18 @@ async function main() {
     await evaluate(startButton+'.click()');
     await waitFor(stopButtons+'.length === 1');
     assert.equal(starts,1);
-    assert.deepEqual(await evaluate('JSON.parse(localStorage.getItem('+JSON.stringify(KEY)+'))'),[reference('mysql')]);
+    assert.equal(await evaluate('localStorage.getItem('+JSON.stringify(KEY)+')'),null);
     assert.equal(await evaluate("JSON.stringify({...localStorage}).includes('browser-secret')"),false,'entered credentials never enter browser storage');
     allowStart=false;
     await send('Page.reload');
     await waitFor(stopButtons+'.length === 1');
-    assert.equal(starts,1,'the start response is remembered and reload performs no second POST');
+    assert.equal(starts,1,'reload reattaches through the server and performs no second POST');
     assert.equal(await evaluate("document.querySelector('#mysqlPassword').value"),'','passwords remain empty after reload');
     await evaluate(stopButtons+'[0].click()');
     await waitFor(resetButton+'?.disabled === false');
     assert.deepEqual(errors,[]);
-    console.log('PASS: starting through the UI persists only the job reference; reload restores it without credentials or repeated POST.');
-    console.log('PASS: transient outages retry safely; missing jobs unlock with a warning; hidden active imports retain the lock; sessions stay isolated.');
+    console.log('PASS: starting through the UI stores nothing in the browser; reload reattaches via the server without credentials or repeated POST.');
+    console.log('PASS: transient outages retry safely; jobs the server no longer has are not polled; hidden active imports retain the lock.');
   } finally {
     if(socket)socket.close();if(browser)browser.kill();await new Promise(resolve=>server.close(resolve));
     const resolved=path.resolve(profile);

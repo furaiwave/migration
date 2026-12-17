@@ -103,6 +103,31 @@ export function validateConnection(input: MigrationConnection) {
 export class MigrationService {
   private readonly plans = new Map<string, StoredPlan>();
   private readonly jobs = new Map<string, Job>();
+
+  /** Running migration ids, so a reloaded page can reattach. */
+  running(): string[] {
+    return [...this.jobs.values()]
+      .filter((job) => job.status.state === 'running')
+      .map((job) => job.status.id);
+  }
+
+  /** True while a job still runs ("Clear data" waits for it). */
+  hasRunning(): boolean {
+    return [...this.jobs.values()].some(
+      (job) => job.status.state === 'running',
+    );
+  }
+
+  /** "Clear data": statuses of finished jobs name tables and counts; drop them. */
+  forgetFinished(): number {
+    let forgotten = 0;
+    for (const [id, job] of this.jobs)
+      if (job.status.state !== 'running') {
+        this.jobs.delete(id);
+        forgotten++;
+      }
+    return forgotten;
+  }
   private preparing = 0;
   // Expired plans contain credentials. Release them on a timer even if no further request arrives.
   private readonly cleanup = setInterval(() => this.sweep(), 30_000).unref();

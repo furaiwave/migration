@@ -43,6 +43,35 @@ export function readBytes(
   }
 }
 
+export interface RandomReader {
+  read(offset: number, size: number): Buffer;
+  close(): void;
+}
+
+/** One open descriptor for many small reads at scattered offsets (a page of sorted records). */
+export function openReader(source: ByteSource): RandomReader {
+  if (Buffer.isBuffer(source))
+    return {
+      read: (offset, size) => {
+        checkRange(source, offset, size);
+        return source.subarray(offset, offset + size);
+      },
+      close: () => {},
+    };
+  const fd = fs.openSync(source.path, 'r');
+  let open = true;
+  return {
+    read: (offset, size) => {
+      checkRange(source, offset, size);
+      return readExactly(fd, offset, size);
+    },
+    close: () => {
+      if (open) fs.closeSync(fd);
+      open = false;
+    },
+  };
+}
+
 /** Keep one descriptor open for a sequential scan, with a bounded read buffer. */
 export function* readChunks(
   source: ByteSource,

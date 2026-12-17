@@ -35,6 +35,10 @@ import type {
   MysqlConnectionInfo,
   MysqlImportStatus,
   DbfFilePreview,
+  DbfRowsQuery,
+  DbfRowsResult,
+  PrivacyClearResult,
+  RunningWork,
   MongoExportPlan,
   MongoConnectionInput,
   MongoConnectionInfo,
@@ -50,6 +54,8 @@ const API_BASE = (
 export const CLOUD_APP = import.meta.env.VITE_DEPLOYMENT === "cloud";
 export const BUNDLED_APP = API_BASE === "" && !CLOUD_APP;
 
+/** Absolute URL of an API path, for sendBeacon and downloads that bypass apiRequest. */
+export const apiUrl = (path: string) => API_BASE + path;
 export const dataToolsDownloadUrl = (id: string) => API_BASE + "/dbf/tools/jobs/" + encodeURIComponent(id) + "/export";
 export interface ApiRoutes {
   "POST /dbf/tools/jobs": { body: { request: ToolsRequest }; response: ToolStatus };
@@ -180,6 +186,11 @@ export interface ApiRoutes {
     body: never;
     response: MysqlImportStatus;
   };
+  "GET /dbf/session/:id/file/:fileName/rows": {
+    body: never;
+    query: DbfRowsQuery;
+    response: DbfRowsResult;
+  };
   "PATCH /dbf/session/:id/file/:fileName/encoding": {
     /** null = back to the code page mark / detection. */
     body: { readonly encoding: string | null };
@@ -223,6 +234,14 @@ export interface ApiRoutes {
   "DELETE /dbf/mongo/import/:jobId": {
     body: never;
     response: MongoImportStatus;
+  };
+  "GET /dbf/privacy/running": {
+    body: never;
+    response: RunningWork;
+  };
+  "POST /dbf/privacy/clear": {
+    body: never;
+    response: PrivacyClearResult;
   };
   "DELETE /dbf/session/:id": {
     body: never;
@@ -281,10 +300,26 @@ function buildPath<R extends ApiRoute>(route: R, params: ParamsOf<R>): string {
   });
 }
 
+type QueryOf<R extends ApiRoute> = ApiRoutes[R] extends { query: infer Q }
+  ? Q
+  : never;
+
 interface RequestArgs<R extends ApiRoute> {
   readonly signal?: AbortSignal;
   readonly params?: ParamsOf<R>;
   readonly body?: BodyOf<R>;
+  /** Query string; undefined and empty values are left out. */
+  readonly query?: QueryOf<R>;
+}
+
+function queryString(query: unknown): string {
+  if (!query || typeof query !== "object") return "";
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(query))
+    if (value !== undefined && value !== null && value !== "")
+      search.set(key, String(value));
+  const text = search.toString();
+  return text ? "?" + text : "";
 }
 
 async function performRequest<R extends ApiRoute>(
@@ -293,7 +328,7 @@ async function performRequest<R extends ApiRoute>(
 ): Promise<ResponseOf<R>> {
   const method = route.slice(0, route.indexOf(" "));
   const path = buildPath(route, (args.params ?? {}) as ParamsOf<R>);
-  const url = `${API_BASE}${path}`;
+  const url = `${API_BASE}${path}${queryString(args.query)}`;
   const isFormData = args.body instanceof FormData;
   const init: RequestInit = {
     method,

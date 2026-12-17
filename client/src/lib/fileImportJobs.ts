@@ -1,3 +1,4 @@
+import { pageMemory } from "./pageMemory";
 import type { DatabaseEngine } from "./nativeTarget";
 export type FileImportEngine = DatabaseEngine;
 interface SavedImport {
@@ -16,7 +17,7 @@ const engines: FileImportEngine[] = [
 const identifier = /^[A-Za-z0-9_-]{1,128}$/;
 function read(): SavedImport[] {
   try {
-    const raw: unknown = JSON.parse(localStorage.getItem(KEY) ?? "[]");
+    const raw: unknown = JSON.parse(pageMemory.getItem(KEY) ?? "[]");
     if (!Array.isArray(raw)) return [];
     return raw
       .flatMap((value: unknown) => {
@@ -47,7 +48,7 @@ function read(): SavedImport[] {
 function write(refs: SavedImport[]): void {
   try {
     const value = JSON.stringify(refs.slice(-30));
-    if (localStorage.getItem(KEY) !== value) localStorage.setItem(KEY, value);
+    if (pageMemory.getItem(KEY) !== value) pageMemory.setItem(KEY, value);
   } catch {
     /* Active operations remain available in memory. */
   }

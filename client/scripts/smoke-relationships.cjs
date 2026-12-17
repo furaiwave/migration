@@ -92,10 +92,18 @@ async function main() {
     const select = async (selector,value) => evaluate("(() => {const element=document.querySelector("+JSON.stringify(selector)+");element.value="+JSON.stringify(value)+";element.dispatchEvent(new Event('change',{bubbles:true}));})()");
     const capture = async name => {await evaluate("document.querySelector('#review').scrollIntoView({block:'start'})");const result=await send('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});fs.writeFileSync(path.join(cache,name),Buffer.from(result.data,'base64'));};
     await send('Runtime.enable');await send('Page.enable');
-    await send('Page.addScriptToEvaluateOnNewDocument',{source:"localStorage.setItem('dbf-inspector:language:v2','en');localStorage.setItem('dbf-inspector:last-session','relationships-smoke')"});
+    await send('Page.addScriptToEvaluateOnNewDocument',{source:"localStorage.setItem('dbf-inspector:language:v2','en')"});
     await send('Fetch.enable',{patterns:[{urlPattern:'http://127.0.0.1:*/dbf/*',requestStage:'Request'}]});
     await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false});
     await send('Page.navigate',{url});
+    // Nothing is restored from the browser: open the session by uploading, as a user would.
+    const openSession = async () => {
+      await waitFor("!!document.querySelector('input[type=file]')");
+      await evaluate("(() => {const input=document.querySelector('input[type=file]');const transfer=new DataTransfer();transfer.items.add(new File(['fixture'],'FIXTURE.dbf'));input.files=transfer.files;input.dispatchEvent(new Event('change',{bubbles:true}));})()");
+      await waitFor("Array.from(document.querySelectorAll('button')).some(button=>button.textContent.trim()==='Open 1 table' && !button.disabled)");
+      await evaluate("Array.from(document.querySelectorAll('button')).find(button=>button.textContent.trim()==='Open 1 table').click()");
+    };
+    await openSession();
     await waitFor("document.querySelector('#review')?.textContent.includes('SHARED_CODE')");
     if(process.env.RELATIONSHIPS_BASELINE){
       await capture('relationships-before.png');
@@ -154,7 +162,7 @@ async function main() {
     assert.equal(await evaluate("document.querySelector('#review [data-relationship-id=\"added-2\"]').textContent.includes('certain')"),false,'manual links have no invented confidence');
     console.log('PASS: relationship endpoints, match/reference directions, disabled labels, long-name layouts, search/filters, serialized updates, deletion and retryable manual additions.');
     relationships = Array.from({length:123},(_,index)=>({...relationships[0],id:'bulk-'+index,sourceField:'FIELD_'+index,disabled:false}));
-    await send('Page.reload');
+    await send('Page.reload');await openSession();
     await waitFor("document.querySelectorAll('#review [data-relationship-id]').length === 50");
     await click('Next');
     await waitFor("document.querySelector('#review [data-relationship-id=\"bulk-50\"]') !== null");
@@ -174,7 +182,8 @@ async function main() {
     await evaluate("(() => {const input=document.querySelector('input[type=file]');const transfer=new DataTransfer();transfer.items.add(new File(['fixture'],'NEW.dbf'));input.files=transfer.files;input.dispatchEvent(new Event('change',{bubbles:true}));})()");
     await waitFor("Array.from(document.querySelectorAll('button')).some(button=>button.textContent.trim()==='Open 1 table' && !button.disabled)");
     await evaluate("Array.from(document.querySelectorAll('button')).find(button=>button.textContent.trim()==='Open 1 table').click()");
-    await waitFor("localStorage.getItem('dbf-inspector:last-session')==='new-session' && document.querySelector('#review') !== null");
+    await waitFor("document.querySelector('#review') !== null");
+    assert.equal(await evaluate("localStorage.getItem('dbf-inspector:last-session')"),null,'the session id is never stored');
     await heldEncoding();heldEncoding=undefined;await sleep(200);
     assert.equal(await evaluate("document.querySelector('#source').textContent.includes('STALE_COLUMN')"),false,'old encoding responses cannot replace a new session table');
     assert.equal(await evaluate("document.querySelectorAll('#review [data-relationship-id]').length"),50,'old encoding responses cannot overwrite the new graph');

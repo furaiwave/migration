@@ -47,6 +47,8 @@ export interface SqlAdapter {
   close(this: void): Promise<void>;
 }
 interface Job {
+  /** The upload session it reads; a reloaded page finds its way back through it. */
+  readonly sessionId: string;
   id: string;
   dialect: SqlDialect;
   database: string;
@@ -154,6 +156,33 @@ export function parameterValue(
 @Injectable()
 export class SqlImportService {
   private readonly jobs = new Map<string, Job>();
+
+  /** Running jobs, so a reloaded page can reattach without anything kept in the browser. */
+  running(): { sessionId: string; engine: string; jobId: string }[] {
+    return [...this.jobs.values()]
+      .filter((job) => job.state === 'running')
+      .map((job) => ({
+        sessionId: job.sessionId,
+        engine: job.dialect,
+        jobId: job.id,
+      }));
+  }
+
+  /** True while a job still runs ("Clear data" waits for it). */
+  hasRunning(): boolean {
+    return [...this.jobs.values()].some((job) => job.state === 'running');
+  }
+
+  /** "Clear data": statuses of finished jobs name tables and counts; drop them. */
+  forgetFinished(): number {
+    let forgotten = 0;
+    for (const [id, job] of this.jobs)
+      if (job.state !== 'running') {
+        this.jobs.delete(id);
+        forgotten++;
+      }
+    return forgotten;
+  }
   private stopping = false;
   constructor(private readonly sourceService: MysqlExportService) {}
   async onModuleDestroy(): Promise<void> {
@@ -387,6 +416,7 @@ export class SqlImportService {
         if (job.finishedAt && Date.now() - job.finishedAt > 3600000)
           this.jobs.delete(id);
       const job: Job = {
+        sessionId: session.id,
         id: randomUUID(),
         dialect,
         database: input.database,
