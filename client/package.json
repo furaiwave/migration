@@ -1,7 +1,7 @@
 {
   "name": "client",
   "private": true,
-  "version": "0.1.4",
+  "version": "0.1.7",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -22,7 +22,7 @@
     "test:recovery:browser": "npm run build && node scripts/smoke-file-import-recovery.cjs",
     "test:dump": "node --test scripts/test-sql-dump.cjs",
     "test:dump:browser": "npm run build && node scripts/smoke-sql-dump.cjs",
-    "test:editor": "node --test scripts/test-sql-editor.cjs",
+    "test:editor": "node --test scripts/test-sql-editor.cjs scripts/test-sql-workbench.cjs",
     "test:editor:browser": "npm run build && node scripts/smoke-sql-editor.cjs",
     "test:session": "node --test scripts/test-session-state.cjs",
     "test:graphql": "node --test scripts/test-graphql-workspace.cjs",
@@ -31,6 +31,7 @@
   },
   "dependencies": {
     "@base-ui/react": "^1.6.0",
+    "@codemirror/autocomplete": "^6.20.4",
     "@codemirror/commands": "^6.11.1",
     "@codemirror/lang-sql": "^6.10.0",
     "@codemirror/language": "^6.13.1",
@@ -51,6 +52,7 @@
     "react-dom": "^19.2.7",
     "react-redux": "^9.3.1",
     "shadcn": "^4.13.0",
+    "sql-formatter": "^15.10.1",
     "sql.js": "1.17.0",
     "tailwind-merge": "^3.6.0",
     "tailwindcss": "^4.3.2",

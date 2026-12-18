@@ -70,7 +70,7 @@ export function AppSidebar({
       <header className="app-sidebar">
         <div className="app-sidebar-brand">
           <span className="workspace-brand-mark">
-            <img src="/favicon.svg" alt="" className="size-5" />
+            <img src="/favicon.svg" alt="" />
           </span>
           <div className="app-sidebar-title">
             <h1>Data Migrator</h1>

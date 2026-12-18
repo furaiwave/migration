@@ -4,6 +4,12 @@ import type {
   QuerySet,
   SqlDialect,
 } from "@/api/sql-editor.types";
+export const ENGINE_PORTS: Record<EditorEngine, number> = { postgres: 5432, mysql: 3306, mssql: 1433 };
+export const ENGINE_NAMES: Record<EditorEngine, string> = {
+  postgres: "PostgreSQL",
+  mysql: "MySQL / MariaDB",
+  mssql: "SQL Server",
+};
 export const isEditorEngine = (engine: string): engine is EditorEngine =>
   ["postgres", "mysql", "mssql"].includes(engine);
 let idCounter = 0;

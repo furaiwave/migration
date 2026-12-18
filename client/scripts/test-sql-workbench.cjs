@@ -1,0 +1,180 @@
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm'), ts = require('typescript');
+
+// Loads a src/lib module with its relative imports, without a bundler.
+const cache = new Map();
+function load(name) {
+  if (cache.has(name)) return cache.get(name);
+  const source = fs.readFileSync(path.join(__dirname, '../src/lib', name + '.ts'), 'utf8');
+  const output = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 } }).outputText;
+  const module = { exports: {} };
+  cache.set(name, module.exports);
+  vm.runInNewContext(output, { exports: module.exports, module, TextEncoder,
+    require: (id) => id.startsWith('./') ? load(id.slice(2)) : {} });
+  return module.exports;
+}
+// Values from the module's realm compare by content.
+const eq = (actual, expected, message) => assert.deepEqual(JSON.parse(JSON.stringify(actual)), expected, message);
+const statements = load('sqlStatements');
+const explain = load('sqlExplain');
+const edits = load('sqlEdits');
+const texts = (sql, dialect = 'postgres') => statements.splitStatements(sql, dialect).map((s) => s.text);
+
+test('scripts split on top-level semicolons only', () => {
+  eq(texts("SELECT 1; SELECT ';' AS x;\n-- c; d\nSELECT 2"), ['SELECT 1', "SELECT ';' AS x", 'SELECT 2']);
+  eq(texts('CREATE FUNCTION f() RETURNS int AS $body$ SELECT 1; $body$ LANGUAGE sql; SELECT 3;'),
+    ['CREATE FUNCTION f() RETURNS int AS $body$ SELECT 1; $body$ LANGUAGE sql', 'SELECT 3']);
+  eq(texts('SELECT "a;b", $1; /* x; /* nested; */ y; */ SELECT 4'), ['SELECT "a;b", $1', 'SELECT 4']);
+  eq(texts("SELECT 'it''s; fine', `a;b`, 'x\\';y'; # note;\nSELECT 5", 'mysql'), ["SELECT 'it''s; fine', `a;b`, 'x\\';y'", 'SELECT 5']);
+  eq(texts('SELECT [a;]]b] FROM t; SELECT 6', 'mssql'), ['SELECT [a;]]b] FROM t', 'SELECT 6']);
+  eq(texts('  ;; -- only comments\n'), []);
+  const [first] = statements.splitStatements('\n\n  SELECT 1;', 'postgres');
+  eq([first.from, first.to], [4, 12]);
+});
+
+test('the statement at the cursor follows database IDE rules', () => {
+  const sql = 'SELECT 1;\nSELECT 2;   \n\nSELECT\n  3;';
+  const at = (position) => statements.statementAt(sql, 'postgres', position)?.text;
+  assert.equal(at(0), 'SELECT 1');
+  assert.equal(at(9), 'SELECT 1', 'right after the semicolon');
+  assert.equal(at(12), 'SELECT 2');
+  assert.equal(at(22), 'SELECT 2', 'trailing spaces on the same line');
+  assert.equal(at(23), 'SELECT\n  3', 'a blank line before the next statement');
+  assert.equal(at(sql.length), 'SELECT\n  3');
+  assert.equal(statements.statementAt('  ', 'postgres', 1), null);
+});
+
+test('EXPLAIN SQL fits each engine', () => {
+  assert.equal(explain.explainSql('postgres', 'SELECT 1;', false), 'EXPLAIN (FORMAT JSON) SELECT 1');
+  assert.equal(explain.explainSql('postgres', 'SELECT 1', true), 'EXPLAIN (FORMAT JSON, ANALYZE, BUFFERS) SELECT 1');
+  assert.equal(explain.explainSql('mysql', 'SELECT 1', false), 'EXPLAIN FORMAT=JSON SELECT 1');
+  assert.equal(explain.explainSql('sqlite', 'SELECT 1', false), 'EXPLAIN QUERY PLAN SELECT 1');
+  assert.match(explain.explainSql('mssql', 'SELECT 1', false), /^SET STATISTICS XML ON;\nSELECT 1;\nSET STATISTICS XML OFF;$/);
+  assert.equal(explain.explainRuns('mssql', false), true);
+  assert.equal(explain.explainRuns('postgres', false), false);
+});
+
+const set = (name, rows) => ({ columns: [{ name, dataType: 'text' }], rows, affectedRows: null, rowCount: rows.length, truncated: false, clipped: false });
+const report = (...sets) => ({ connector: 'rust', elapsedMs: 1, truncated: false, error: null, sets });
+
+test('PostgreSQL JSON plans become a tree with costs and timings', () => {
+  const json = JSON.stringify([{ Plan: { 'Node Type': 'Hash Join', 'Join Type': 'Inner', 'Hash Cond': '(a.id = b.a_id)', 'Total Cost': 42.5, 'Plan Rows': 10,
+    'Actual Total Time': 1.5, 'Actual Rows': 9, 'Actual Loops': 1,
+    Plans: [{ 'Node Type': 'Seq Scan', 'Relation Name': 'a', Schema: 'public', Alias: 'a', 'Total Cost': 12, 'Plan Rows': 100, Filter: '(x > 1)', 'Rows Removed by Filter': 3 },
+      { 'Node Type': 'Hash', 'Total Cost': 20, 'Plan Rows': 5, Plans: [{ 'Node Type': 'Index Scan', 'Relation Name': 'b', Alias: 't', 'Index Name': 'b_pkey', 'Total Cost': 19 }] }] },
+    'Planning Time': 0.2, 'Execution Time': 1.7 }]);
+  const plan = explain.parsePlan('postgres', report(set('QUERY PLAN', [[json]])), true);
+  assert.equal(plan.roots[0].label, 'Hash Join');
+  assert.equal(plan.roots[0].cost, 42.5);
+  assert.equal(plan.roots[0].actualRows, 9);
+  eq(plan.roots[0].details, ['Join Type: Inner', 'Hash Cond: (a.id = b.a_id)']);
+  assert.equal(plan.roots[0].children[0].object, 'public.a');
+  assert.ok(plan.roots[0].children[0].details.includes('Rows Removed by Filter: 3'));
+  assert.equal(plan.roots[0].children[1].children[0].object, 'b t');
+  eq(plan.summary, ['Planning Time: 0.2 ms', 'Execution Time: 1.7 ms']);
+  eq(explain.flattenPlan(plan.roots).map((r) => r.depth), [0, 1, 1, 2]);
+  assert.equal(explain.parsePlan('postgres', report(set('x', [['not json']])), false), null);
+});
+
+test('MySQL JSON plans keep nested loops, sorting and tables', () => {
+  const json = JSON.stringify({ query_block: { select_id: 1, cost_info: { query_cost: '3.20' },
+    ordering_operation: { using_filesort: true, nested_loop: [
+      { table: { table_name: 'u', access_type: 'ALL', rows_examined_per_scan: 4, rows_produced_per_join: 4, cost_info: { prefix_cost: '1.0' }, attached_condition: '(u.x > 1)' } },
+      { table: { table_name: 'o', access_type: 'ref', key: 'user_id', rows_produced_per_join: 8, cost_info: { prefix_cost: '3.2' } } }] } } });
+  const plan = explain.parsePlan('mysql', report(set('EXPLAIN', [[json]])), false);
+  const flat = explain.flattenPlan(plan.roots).map((r) => r.node.label + (r.node.object ? ':' + r.node.object : ''));
+  eq(flat, ['Query block #1', 'Sort', 'Nested loop', 'Full table scan:u', 'Table access:o']);
+  assert.equal(plan.roots[0].cost, 3.2);
+  assert.ok(plan.roots[0].children[0].children[0].children[0].details.includes('attached condition: (u.x > 1)'));
+});
+
+test('SQLite query plans nest by parent id', () => {
+  const rows = [['2', '0', '0', 'SCAN t'], ['5', '0', '0', 'USE TEMP B-TREE FOR ORDER BY'], ['7', '2', '0', 'SEARCH u USING INDEX i (a=?)']];
+  const sqlite = { columns: [{ name: 'id' }, { name: 'parent' }, { name: 'notused' }, { name: 'detail' }], rows, affectedRows: null, rowCount: 3, truncated: false, clipped: false };
+  const plan = explain.parsePlan('sqlite', report(sqlite), false);
+  eq(plan.roots.map((n) => n.label), ['SCAN t', 'USE TEMP B-TREE FOR ORDER BY']);
+  assert.equal(plan.roots[0].children[0].label, 'SEARCH u USING INDEX i (a=?)');
+});
+
+test('only plain single-table SELECTs are editable', () => {
+  const path = (sql) => edits.editTarget(sql)?.path ?? null;
+  eq(path('SELECT * FROM "public"."users" LIMIT 5000;'), ['public', 'users']);
+  eq(path('select id, name from users u where name = \'a;b JOIN\' order by id'), ['users']);
+  eq(path('SELECT TOP (10) * FROM [dbo].[x]]y];'), ['dbo', 'x]y']);
+  eq(path('SELECT * FROM `Sales.Backup`.`order.lines`'), ['Sales.Backup', 'order.lines']);
+  eq(path('SELECT * FROM "Sales.EU"."event.logs" LIMIT 5000;'), ['Sales.EU', 'event.logs']);
+  for (const sql of ['SELECT * FROM a JOIN b ON a.id = b.id', 'SELECT * FROM a, b', 'SELECT count(*) FROM a GROUP BY x',
+    'SELECT * FROM a UNION SELECT * FROM b', 'WITH x AS (SELECT 1) SELECT * FROM x', 'SELECT * FROM (SELECT 1) s',
+    'SELECT 1; SELECT 2', 'UPDATE a SET x = 1', 'SELECT DISTINCT x FROM a', 'SELECT * FROM a -- note', 'SELECT 1'])
+    assert.equal(path(sql), null, sql);
+});
+
+test('literals read back exactly in every engine', () => {
+  assert.equal(edits.quoteLiteral("O'Brien", 'postgres'), "'O''Brien'");
+  assert.equal(edits.quoteLiteral(null, 'mysql'), 'NULL');
+  assert.equal(edits.quoteLiteral("É'", 'mssql'), "N'É'''");
+  assert.equal(edits.quoteLiteral('a\\b', 'mysql'), "_utf8mb4 X'615c62'");
+  assert.equal(edits.quoteLiteral('a\\b', 'postgres'), "'a\\b'");
+});
+
+test('staged edits become one transaction of keyed UPDATEs', () => {
+  const result = { columns: [{ name: 'id' }, { name: 'name' }, { name: 'note' }], rows: [['1', 'a', null], ['2', "b'", 'x']], affectedRows: null, rowCount: 2, truncated: false, clipped: false };
+  const staged = new Map([[1, new Map([[2, null], [1, 'c']])], [0, new Map([[0, '10']])]]);
+  assert.equal(edits.updateScript('postgres', ['public', 'users'], result, [0], staged), [
+    'BEGIN;',
+    'UPDATE "public"."users" SET "id" = \'10\' WHERE "id" = \'1\';',
+    'UPDATE "public"."users" SET "name" = \'c\', "note" = NULL WHERE "id" = \'2\';',
+    'COMMIT;'].join('\n'));
+  assert.match(edits.updateScript('mssql', ['dbo', 'users'], result, [0, 1], new Map([[1, new Map([[2, 'y']])]])),
+    /^SET XACT_ABORT ON;\nBEGIN TRANSACTION;\nUPDATE \[dbo\]\.\[users\] SET \[note\] = N'y' WHERE \[id\] = N'2' AND \[name\] = N'b'''; *\nCOMMIT TRANSACTION;$/);
+  assert.equal(edits.updateScript('mysql', ['t'], result, [0], new Map()), '');
+  eq(edits.applyEdits(result, staged).rows, [['10', 'a', null], ['2', 'c', null]]);
+  assert.match(edits.primaryKeySql('postgres', ['public', 'us"ers']), /= '"public"."us""ers"'::regclass/);
+  assert.match(edits.primaryKeySql('mysql', ['users']), /TABLE_SCHEMA = DATABASE\(\) AND TABLE_NAME = 'users'/);
+  assert.match(edits.primaryKeySql('mssql', ['dbo', 'u']), /OBJECT_ID\(N'\[dbo\]\.\[u\]'\)/);
+  assert.match(edits.primaryKeySql('sqlite', ['main', 'u']), /FROM "main"\.pragma_table_info\('u'\)/);
+});
+
+test('argument hints find the call around the cursor', () => {
+  const assist = load('sqlAssist');
+  const at = (sql, dialect = 'postgres') => {
+    const pos = sql.indexOf('|');
+    const call = assist.callAt(sql.replace('|', ''), pos, dialect);
+    return call && [call.name, call.argument];
+  };
+  eq(at('SELECT COALESCE(a, |'), ['COALESCE', 1]);
+  eq(at('SELECT round(price * (1 + tax), |) FROM t'), ['round', 1]);
+  eq(at("SELECT replace(name, ',', |"), ['replace', 2], 'commas in strings do not count');
+  eq(at("SELECT replace(name, '(|"), null, 'inside a string');
+  eq(at('SELECT concat(a, -- (x,\n |'), ['concat', 1]);
+  eq(at('SELECT * FROM t WHERE id IN (1, |'), null, 'IN lists are not calls');
+  eq(at('SELECT max(a) |'), null, 'after the call is closed');
+  eq(at('SELECT f(a); SELECT |'), null);
+  eq(at('SELECT DATEADD(day, [a,b], |', 'mssql'), ['DATEADD', 2]);
+  eq(at("SELECT IF(a, 'x\\',', |", 'mysql'), ['IF', 2]);
+  eq(at('SELECT f($$a,($$, |'), ['f', 1]);
+  const coalesce = assist.functionsFor('postgres').get('COALESCE');
+  assert.equal(assist.signature(coalesce), 'COALESCE(value, fallback, …)');
+  assert.equal(assist.argumentSlot(coalesce, 5), 1, 'variadic arguments repeat the last one');
+  assert.equal(assist.argumentSlot(assist.functionsFor('postgres').get('NULLIF'), 2), -1);
+  assert.ok(assist.functionsFor('mssql').has('GETDATE') && !assist.functionsFor('postgres').has('GETDATE'));
+});
+
+test('snippets use each dialect\'s syntax', () => {
+  const assist = load('sqlAssist');
+  const body = (dialect, label) => assist.snippetsFor(dialect).find((s) => s.label === label).body;
+  assert.match(body('postgres', 'selt'), /LIMIT 100;$/);
+  assert.match(body('mssql', 'selt'), /^SELECT TOP \(100\)/);
+  assert.match(body('mysql', 'ups'), /ON DUPLICATE KEY UPDATE/);
+  assert.match(body('mssql', 'ups'), /^MERGE /);
+  assert.match(body('postgres', 'ups'), /ON CONFLICT/);
+  assert.match(body('mssql', 'tx'), /^BEGIN TRANSACTION;/);
+  assert.match(body('sqlite', 'cols'), /pragma_table_info/);
+  assert.equal(assist.snippetPreview(body('postgres', 'sel')), 'SELECT *\nFROM table\nWHERE condition;');
+  for (const dialect of ['postgres', 'mysql', 'mssql', 'sqlite']) {
+    const labels = assist.snippetsFor(dialect).map((s) => s.label);
+    assert.equal(new Set(labels).size, labels.length, 'labels are unique');
+    for (const s of assist.snippetsFor(dialect)) assert.doesNotMatch(s.body, /\$\{\d/, s.label + ': numbered fields would be empty');
+  }
+});

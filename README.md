@@ -2,7 +2,7 @@
 
 # Data Migrator
 
-**Version 0.1.4**
+**Version 0.1.7**
 
 Inspect legacy table files (dBASE, FoxPro, Visual FoxPro) and migrate them to MySQL, MongoDB, PostgreSQL, Microsoft SQL Server or Redis.
 
@@ -35,7 +35,7 @@ The Rust connector runs as a gateway child process for each request, so it does 
 | `migration-gateway` | NestJS API — `npm run start:dev` |
 | `desktop` | Electron application — `npm run build`, `npm start`; installer — `npm run dist` |
 
-To publish a new downloadable version, run `git tag v0.1.4 && git push origin v0.1.4`. GitHub Actions builds the installer and publishes the release.
+To publish a new downloadable version, run `git tag v0.1.7 && git push origin v0.1.7`. GitHub Actions builds the installer and publishes the release.
 
 ## Interface language
 
@@ -45,7 +45,7 @@ Source strings and translation keys are English. Other languages live in the tra
 
 Translation catalog: `client/src/i18n/messages.json`. Check it with `cd client` followed by `npm run test:i18n`.
 
-Use the button next to the language selector to switch between light and dark themes. The desktop interface uses centered work areas, soft charcoal surfaces in dark mode, fine line icons, and green/red outlined actions. Your choice persists between launches; before a manual selection, the theme follows the system preference.
+Use the button next to the language selector to switch between light and dark themes. The interface is deliberately hard-edged: square corners, dark outlines on panels and dialogs, unblurred offset shadows and controls that press in when clicked, with fine line icons in both themes. Your choice persists between launches; before a manual selection, the theme follows the system preference.
 
 ## Migration size
 
@@ -127,7 +127,7 @@ Choose **SQL dump** in the navigation bar to open a UTF-8 plain-text PostgreSQL,
 
 ## SQL editor
 
-Choose **SQL editor** in the navigation bar for native PostgreSQL, MySQL/MariaDB and SQL Server queries. It includes SQL completion, query tabs, a table explorer, Ctrl+Enter, result filtering/sorting, cell inspection and CSV/JSON export. Rust streams bounded results; the TypeScript grid virtualizes rows and columns. See [SQL_EDITOR.md](SQL_EDITOR.md) for execution semantics, limits and checks.
+Choose **SQL editor** in the navigation bar for native PostgreSQL, MySQL/MariaDB and SQL Server queries. Its layout puts a schema explorer beside the editor and the results, with resizable panes. It includes suggestions while typing with column types, function argument hints and dialect-aware snippets, query tabs, running the statement at the cursor (Ctrl+Enter) or the whole script (Ctrl+Shift+Enter), SQL formatting, execution plans, result-set tabs with a message log, cell selection and copying, editing of table rows through reviewed UPDATE scripts, result filtering/sorting, cell inspection and CSV/JSON export. Rust streams bounded results; the TypeScript grid virtualizes rows and columns. See [SQL_EDITOR.md](SQL_EDITOR.md) for execution semantics, limits and checks.
 
 ## Rust data tools
 

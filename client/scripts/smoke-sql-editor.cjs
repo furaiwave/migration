@@ -19,7 +19,12 @@ const schema = {engine:'postgres',database:'editor_test',elapsedMs:3,truncated:f
  {schema:'public',name:'users',kind:'table',columns:[{name:'id',dataType:'bigint',nullable:false,ordinal:1},{name:'name',dataType:'text',nullable:true,ordinal:2},{name:'email',dataType:'text',nullable:true,ordinal:3}]},
  {schema:'public',name:'events',kind:'table',columns:columnNames.map((name,i)=>({name,dataType:i===0?'bigint':'text',nullable:i>0,ordinal:i+1}))}
 ]};
+const pgPlan=JSON.stringify([{Plan:{'Node Type':'Seq Scan','Relation Name':'users',Schema:'public',Alias:'users','Total Cost':12.5,'Plan Rows':2,Filter:'(id > 0)'}}]);
+const set=(names,rows,affected=null)=>({columns:names.map(name=>({name,dataType:'text'})),rows,affectedRows:affected,rowCount:rows.length,truncated:false,clipped:false});
 function report(sql) {
+ if(sql.startsWith('EXPLAIN (FORMAT JSON) '))return {connector:'rust',elapsedMs:1,truncated:false,error:null,sets:[set(['QUERY PLAN'],[[pgPlan]])]};
+ if(sql.includes('pg_index'))return {connector:'rust',elapsedMs:1,truncated:false,error:null,sets:[set(['attname'],[['id']])]};
+ if(sql.startsWith('BEGIN;'))return {connector:'rust',elapsedMs:1,truncated:false,error:null,sets:[{columns:[],rows:[],affectedRows:null,rowCount:0,truncated:false,clipped:false},{columns:[],rows:[],affectedRows:'1',rowCount:0,truncated:false,clipped:false},{columns:[],rows:[],affectedRows:null,rowCount:0,truncated:false,clipped:false}]};
  if(sql.startsWith('SELEC '))return {connector:'rust',elapsedMs:2,truncated:false,error:{message:'SQL syntax error',code:'42601',position:1},sets:[]};
  const large=sql.includes('events'), names=large?columnNames:['id','name','nullable'];
  const rows=Array.from({length:large?5000:2},(_,i)=>large?[
@@ -114,12 +119,16 @@ async function main() {
     await evaluate("document.querySelector('[data-workspace-link=editor]').click()");
     await waitFor("!!document.querySelector('.cm-content')");
     assert.equal(await evaluate("document.querySelector('.sql-connection-status').textContent.includes('Not connected')"),true);
+    await evaluate("document.querySelector('.sql-connection-status').click()");
+    await waitFor("!!document.querySelector('.sql-connection-dialog[open]')");
     const fill=async(label,value)=>evaluate("(()=>{const label=Array.from(document.querySelectorAll('.sql-connection-form label')).find(label=>label.firstChild.textContent==="+JSON.stringify(label)+");const input=label.querySelector('input');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,"+JSON.stringify(value)+");input.dispatchEvent(new Event('input',{bubbles:true}));})()");
     await fill('User','test');await fill('Password','editor-password-secret');await fill('Database name','editor_test');
     await evaluate("document.querySelector('.sql-connect-actions [aria-label=\"Save connection\"]').click()");
     assert.equal(await evaluate("JSON.stringify(localStorage).includes('editor-password-secret')"),false);
+    await captureUI('sql-editor-connection',1440,1000);
     await evaluate("document.querySelector('.sql-connection-form form').requestSubmit()");
     await waitFor("document.querySelector('.sql-connection-status').textContent.includes('Connected') && !!document.querySelector('.sql-object-tree [role=tree]')");
+    assert.equal(await evaluate("!!document.querySelector('.sql-connection-dialog[open]')"),false,'the dialog closes once connected');
     await evaluate("document.querySelector('.sql-object-tree [data-kind=schema][data-name=public]').click()");
     await waitFor("!!document.querySelector('.sql-object-tree [data-kind=table][data-name=users]')");
     assert.equal(nativeRequests.find(r=>r.pathname.endsWith('/inspect')).body.password,'editor-password-secret');
@@ -149,6 +158,19 @@ async function main() {
     assert.equal(nativeRequests.filter(r=>r.pathname.endsWith('/query')).at(-1).body.sql,'SELECT 11;');
     assert.equal(await evaluate("document.querySelector('.sql-grid-row [role=gridcell]').textContent"),'9007199254740993');
     assert.equal(await evaluate("document.querySelectorAll('.sql-grid-row .is-null').length > 0"),true);
+    await setSql('SELECT 77;\nSELECT 88;');
+    count=queryCount();await key('Enter','Enter',13,2);
+    for(let i=0;queryCount()===count && i<100;i++)await sleep(30);
+    assert.equal(nativeRequests.filter(r=>r.pathname.endsWith('/query')).at(-1).body.sql,'SELECT 88;','Ctrl+Enter runs the statement at the cursor');
+    await waitFor("!document.querySelector('.sql-query-toolbar button').disabled");
+    count=queryCount();await key('Enter','Enter',13,10);
+    for(let i=0;queryCount()===count && i<100;i++)await sleep(30);
+    assert.equal(nativeRequests.filter(r=>r.pathname.endsWith('/query')).at(-1).body.sql,'SELECT 77;\nSELECT 88;','Ctrl+Shift+Enter runs the whole script');
+    await waitFor("!document.querySelector('.sql-query-toolbar button').disabled");
+    await setSql('SELECT 11;\nSELECT 22;');
+    await evaluate("(()=>{const line=document.querySelector('.cm-line'),range=document.createRange();range.selectNodeContents(line);const selection=window.getSelection();selection.removeAllRanges();selection.addRange(range);document.dispatchEvent(new Event('selectionchange'));})()");
+    await waitFor("window.getSelection().toString() === 'SELECT 11;'");
+    await sleep(80);
     const firstId=await evaluate("document.querySelector('.sql-tab-bar [role=tab]').id");
     await evaluate("document.querySelector('[aria-label=\"New query\"]').click()");
     await waitFor("document.querySelectorAll('.sql-tab-bar [role=tab]').length === 2");
@@ -162,6 +184,32 @@ async function main() {
 
     await setSql('SELECT * FROM us');await key(' ','Space',32,2);
     await waitFor("!!document.querySelector('.cm-tooltip-autocomplete') && document.querySelector('.cm-tooltip-autocomplete').textContent.includes('users')");
+    await key('Escape','Escape',27);
+    // Suggestions open while typing: snippets with a preview, tables and columns with types, argument hints.
+    const popup = "Array.from(document.querySelectorAll('.cm-tooltip-autocomplete li'))";
+    const chosen = "document.querySelector('.cm-tooltip-autocomplete li[aria-selected] .cm-completionLabel')?.textContent";
+    await setSql('SELECT 1;\n');
+    await send('Input.insertText',{text:'sel'});
+    await waitFor(popup+".some(li=>li.querySelector('.cm-completionLabel')?.textContent==='sel' && li.querySelector('.cm-completionIcon-snippet'))");
+    for(let i=0;i<20 && await evaluate(chosen)!=='sel';i++)await key('ArrowDown','ArrowDown',40);
+    await waitFor("document.querySelector('.cm-snippet-info pre')?.textContent === 'SELECT *\\nFROM table\\nWHERE condition;'");
+    await captureUI('sql-editor-snippets',1440,1000);
+    await key('Tab','Tab',9);
+    await waitFor("document.querySelector('.cm-content').innerText.endsWith('SELECT *\\nFROM table\\nWHERE condition;')");
+    await key('Tab','Tab',9);
+    await send('Input.insertText',{text:'use'});
+    await waitFor(popup+".some(li=>li.querySelector('.cm-completionLabel')?.textContent==='users' && li.querySelector('.cm-completionDetail')?.textContent.startsWith('Table'))");
+    await key('Escape','Escape',27);
+    await setSql('SELECT users.');
+    await waitFor(popup+".some(li=>li.querySelector('.cm-completionLabel')?.textContent==='id' && li.querySelector('.cm-completionDetail')?.textContent==='bigint · NOT NULL')");
+    await key('Escape','Escape',27);
+    await setSql('SELECT COALESCE(name, ');
+    await waitFor("document.querySelector('.cm-sql-signature.is-hint b')?.textContent === 'fallback'");
+    assert.equal(await evaluate("document.querySelector('.cm-sql-signature.is-hint').textContent"),'COALESCE(value, fallback, …)');
+    await send('Input.insertText',{text:'x)'});
+    await waitFor("!document.querySelector('.cm-sql-signature.is-hint')");
+    await setSql('SELECT gen_ran');
+    await waitFor(popup+".some(li=>li.querySelector('.cm-completionLabel')?.textContent==='GEN_RANDOM_UUID' && li.querySelector('.cm-completionIcon-function'))");
     await key('Escape','Escape',27);
     await evaluate("(()=>{const s=document.querySelector('.sql-query-toolbar select');s.value='5000';s.dispatchEvent(new Event('change',{bubbles:true}));})()");
     await runSql('SELECT * FROM public.events LIMIT 5000;');
@@ -236,6 +284,37 @@ async function main() {
     await evaluate("document.querySelector('[aria-label=\"Browse table users\"]').click()");
     await waitFor("Array.from(document.querySelectorAll('.sql-tab-bar [role=tab]')).some(tab=>tab.textContent.includes('users')) && !!document.querySelector('.sql-grid-row')");
     assert.equal(nativeRequests.filter(r=>r.pathname.endsWith('/query')).at(-1).body.sql,'SELECT * FROM "public"."users" LIMIT 5000;');
+    const button = text => "Array.from(document.querySelectorAll('.sql-workspace button')).find(b=>b.textContent.trim()==="+JSON.stringify(text)+")";
+    await evaluate(button('Edit data')+".click()");
+    await waitFor("!!document.querySelector('.sql-edit-tools')");
+    assert.match(nativeRequests.filter(r=>r.pathname.endsWith('/query')).at(-1).body.sql,/pg_index/,'editing looks up the primary key');
+    assert.equal(await evaluate("!!document.querySelector('.sql-grid-header .is-key')"),true,'the key column is marked');
+    await evaluate("document.querySelector('.sql-grid-row [data-cell=\"0:1\"]').dispatchEvent(new MouseEvent('dblclick',{bubbles:true}))");
+    await waitFor("!!document.querySelector('.sql-grid-input')");
+    await evaluate("(()=>{const i=document.querySelector('.sql-grid-input');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(i,\"Renamed O'Neil\");i.dispatchEvent(new Event('input',{bubbles:true}));i.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));})()");
+    await waitFor("!!document.querySelector('.sql-grid-row .is-edited')");
+    assert.equal(await evaluate("document.querySelector('.sql-grid-row .is-edited').textContent"),"Renamed O'Neil");
+    await captureUI('sql-editor-editing',1440,1000);
+    await evaluate(button('Review and apply')+".click()");
+    await waitFor("!!document.querySelector('.sql-review-dialog[open]')");
+    assert.equal(await evaluate("document.querySelector('.sql-review-dialog textarea').value"),'BEGIN;\nUPDATE "public"."users" SET "name" = \'Renamed O\'\'Neil\' WHERE "id" = \'9007199254740993\';\nCOMMIT;');
+    count=queryCount();
+    await evaluate(button('Apply changes')+".click()");
+    for(let i=0;queryCount()===count && i<100;i++)await sleep(30);
+    await waitFor("!document.querySelector('.sql-grid-row .is-edited') && Array.from(document.querySelectorAll('.sql-grid-row [role=gridcell]')).some(c=>c.textContent===\"Renamed O'Neil\")");
+    assert.ok(nativeRequests.filter(r=>r.pathname.endsWith('/query')).at(-1).body.sql.startsWith('BEGIN;'));
+    await evaluate("Array.from(document.querySelectorAll('.sql-result-tabs button')).find(b=>b.textContent.includes('Messages')).click()");
+    await waitFor("document.querySelector('.sql-messages').textContent.includes('Changes saved: 1 rows updated.')");
+    await setSql('SELECT * FROM users WHERE id > 0;');
+    await evaluate(button('Explain')+".click()");
+    await waitFor("!!document.querySelector('.sql-plan-table') && document.querySelector('.sql-plan-table').textContent.includes('Seq Scan')");
+    assert.equal(nativeRequests.filter(r=>r.pathname.endsWith('/query')).at(-1).body.sql,'EXPLAIN (FORMAT JSON) SELECT * FROM users WHERE id > 0');
+    assert.ok(await evaluate("document.querySelector('.sql-plan-table').textContent.includes('public.users')"));
+    await captureUI('sql-editor-plan',1440,1000);
+    await setSql('select id,name from users where id=1');
+    await evaluate(button('Format')+".click()");
+    await waitFor("document.querySelector('.cm-content').innerText.includes('SELECT') && document.querySelector('.cm-content').innerText.includes('WHERE')");
+    assert.match(await evaluate("document.querySelector('.cm-content').innerText"),/^SELECT\s+id,\s+name\s+FROM\s+users\s+WHERE\s+id = 1$/);
     await evaluate("Array.from(document.querySelectorAll('.sql-schema-heading button')).find(button=>button.textContent.includes('History')).click()");
     await waitFor("document.querySelectorAll('.sql-history>button').length > 0");
     const sourcePill = async (label) => evaluate("Array.from(document.querySelectorAll('.sql-source-tabs button')).find(b=>b.textContent.trim()==="+JSON.stringify(label)+").click()");
@@ -303,9 +382,9 @@ async function main() {
     await expectCell('sqlite;value');
     await expectCell('\\x0100ff');
     await setSql("UPDATE local_items SET label = 'local-only'; SELECT label FROM local_items;");
-    await key("Enter", "Enter", 13, 2);
-    await waitFor("document.querySelectorAll('.sql-result-tabs button').length === 2");
-    await evaluate("document.querySelectorAll('.sql-result-tabs button')[1].click()");
+    await key("Enter", "Enter", 13, 10);
+    await waitFor("document.querySelectorAll('.sql-result-tabs .sql-result-tab').length === 2");
+    await evaluate("document.querySelectorAll('.sql-result-tabs .sql-result-tab')[1].click()");
     await expectCell('local-only');
     await setSql('WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x + 1 FROM n) SELECT sum(x) FROM n;');
     await key("Enter", "Enter", 13, 2);
@@ -375,7 +454,7 @@ async function main() {
     assert.equal(await evaluate("!!document.querySelector('.sql-grid-row [role=gridcell]')"),false,'F5 keeps no SQL results');
     assert.equal(queryCount(), beforeDumpQueries, 'offline dump queries and F5 send no SQL to a server');
     assert.deepEqual(errors,[]);
-    console.log('PASS: F5 starts clean without repeating SQL; SQL editor connection and credential privacy; Ctrl+Enter selection, tab state, completion, 5000x16 results with '+rendered+' rendered cells, virtual scrolling, exact exports, Unicode, errors, cancellation, files, live tree browsing and offline PostgreSQL, SQLite and MySQL dump queries.');
+    console.log('PASS: F5 starts clean; typing suggestions with snippets, typed columns and argument hints; statement-at-cursor and script runs, table editing with keyed UPDATEs, EXPLAIN plans and formatting without repeating SQL; SQL editor connection and credential privacy; Ctrl+Enter selection, tab state, completion, 5000x16 results with '+rendered+' rendered cells, virtual scrolling, exact exports, Unicode, errors, cancellation, files, live tree browsing and offline PostgreSQL, SQLite and MySQL dump queries.');
 
   } finally {
     for(const timer of delayed)clearTimeout(timer);
