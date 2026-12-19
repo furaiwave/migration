@@ -25,6 +25,7 @@
       "graceful-quit.cjs",
       "updater.cjs",
       "sqlite-files.cjs",
+      "dbf-files.cjs",
       "preload.cjs",
       "app/**/*",
       "assets/icon.ico",
