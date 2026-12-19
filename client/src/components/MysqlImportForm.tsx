@@ -203,7 +203,7 @@ export function ProgressBar({ value, max }: { value: number; max: number }) {
     const percent = max > 0 ? Math.min(100, (value / max) * 100) : 0
     return (
         <div className="h-2 w-full overflow-hidden bg-muted" role="progressbar" aria-valuenow={Math.round(percent)} aria-valuemin={0} aria-valuemax={100}>
-            <div className="h-full bg-primary transition-[width] duration-300" style={{ width: `${percent}%` }} />
+            <div className="h-full bg-[image:var(--sunset)] transition-[width] duration-300" style={{ width: `${percent}%` }} />
         </div>
     )
 }

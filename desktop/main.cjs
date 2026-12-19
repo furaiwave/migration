@@ -1,7 +1,10 @@
 // Electron main process: starts the API + client server in this process and shows it in a window.
 const path = require('node:path')
 const fs = require('node:fs')
-const { app, BrowserWindow, Menu, dialog, shell, session } = require('electron')
+const { app, BrowserWindow, Menu, dialog, ipcMain, shell, session } = require('electron')
+const { installUpdater, canSelfUpdate } = require('./updater.cjs')
+const { createSqliteGrants, installSqliteFiles } = require('./sqlite-files.cjs')
+const { createDbfGrants, installDbfFiles } = require('./dbf-files.cjs')
 
 const { productName } = require('./package.json')
 // Preserve the existing desktop profile when changing the public product name.
@@ -42,7 +45,10 @@ if (!app.requestSingleInstanceLock()) {
         process.env.DBF_SESSION_DIR ??= path.join(app.getPath('userData'), 'sessions')
         process.env.DBF_CONNECTOR_BIN = path.join(app.isPackaged ? process.resourcesPath : path.join(__dirname, 'app'), 'native', process.platform === 'win32' ? 'db-connector.exe' : 'db-connector')
         const { startApp } = require('./app/server.cjs')
-        host = await startApp({ clientDir: path.join(__dirname, 'app', 'client'), preferredPort: PREFERRED_PORT })
+        const sqliteGrants = createSqliteGrants({ storePath: path.join(app.getPath('userData'), 'sqlite-files.json') })
+        const dbfGrants = createDbfGrants({ storePath: path.join(app.getPath('userData'), 'dbf-files.json') })
+        const dbfBackupRoot = path.join(app.getPath('userData'), 'dbf-backups')
+        host = await startApp({ clientDir: path.join(__dirname, 'app', 'client'), preferredPort: PREFERRED_PORT, sqliteFiles: sqliteGrants, dbfFiles: dbfGrants, dbfBackupRoot })
 
         Menu.setApplicationMenu(null)
         win = new BrowserWindow({
@@ -54,7 +60,7 @@ if (!app.requestSingleInstanceLock()) {
             icon: path.join(__dirname, 'assets', process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
             show: false,
             autoHideMenuBar: true,
-            webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
+            webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, preload: path.join(__dirname, 'preload.cjs') },
         })
         win.once('ready-to-show', () => win.show())
         win.on('closed', () => { win = null })
@@ -84,6 +90,21 @@ if (!app.requestSingleInstanceLock()) {
             else return
             event.preventDefault()
         })
+
+        // Update checks read the GitHub release feed; downloads start only from the app's button.
+        const selfUpdate = canSelfUpdate({ isPackaged: app.isPackaged, platform: process.platform, env: process.env })
+        installUpdater({
+            app,
+            ipcMain,
+            updater: selfUpdate ? require('electron-updater').autoUpdater : null,
+            getWindow: () => win,
+            trusted: (event) => isAppUrl(event.senderFrame?.url ?? ''),
+        })
+
+        // SQLite files: the page gets tokens from these dialogs, the server resolves them to paths.
+        installSqliteFiles({ ipcMain, dialog, grants: sqliteGrants, getWindow: () => win, trusted: (event) => isAppUrl(event.senderFrame?.url ?? '') })
+        // DBF tables edited in place: same token scheme; backups stay in the app's own folder.
+        installDbfFiles({ ipcMain, dialog, shell, grants: dbfGrants, backupRoot: dbfBackupRoot, getWindow: () => win, trusted: (event) => isAppUrl(event.senderFrame?.url ?? '') })
 
         await win.loadURL(host.url)
     }

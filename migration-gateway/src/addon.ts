@@ -669,6 +669,8 @@ export function parseDbfBuffer(
   previewRows: number,
   memo: MemoReader | null = null,
   encoding: string | null = null,
+  /** Counting live records walks the whole table; the editor needs only the header. */
+  countLive = true,
 ): RawDbfParseResult {
   if (source.length < HEADER_SIZE) {
     throw new Error(
@@ -750,11 +752,12 @@ export function parseDbfBuffer(
     }
   }
 
-  let liveRecords = 0;
-  for (const _row of iterateRecords(source, records, 'live')) {
-    void _row;
-    liveRecords++;
-  }
+  let liveRecords = countLive ? 0 : recordCount;
+  if (countLive)
+    for (const _row of iterateRecords(source, records, 'live')) {
+      void _row;
+      liveRecords++;
+    }
 
   return {
     encoding: label,

@@ -1,0 +1,127 @@
+/* The ER diagram overlay: a full-window page above the SQL editor. */
+.er-diagram {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  width: auto;
+  height: auto;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--background);
+  color: var(--foreground);
+}
+.er-diagram::backdrop {
+  background: transparent;
+}
+.er-links code {
+  font-size: 0.75em;
+  opacity: 0.75;
+}
+.er-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.6rem 1rem;
+  border-bottom: 1px solid var(--border);
+  background: var(--card);
+}
+.er-title { display: grid; min-width: 10rem; }
+.er-title h2 { margin: 0; font-size: 0.95rem; font-weight: 600; }
+.er-title span { font-size: 0.75rem; color: var(--muted-foreground); }
+.er-field { display: flex; align-items: center; gap: 0.4rem; font-size: 0.8rem; }
+.er-field select,
+.er-search input {
+  height: 2rem;
+  border: 1px solid var(--border);
+  border-radius: 0.375rem;
+  background: var(--background);
+  color: inherit;
+  padding: 0 0.5rem;
+  font-size: 0.8rem;
+}
+.er-search { display: flex; align-items: center; gap: 0.35rem; color: var(--muted-foreground); }
+.er-search input { width: 14rem; color: var(--foreground); }
+.er-actions { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-left: auto; }
+.er-status { margin: 0; padding: 0.35rem 1rem; font-size: 0.75rem; color: var(--muted-foreground); }
+.er-error { margin: 0 1rem 0.4rem; color: var(--destructive); font-size: 0.8rem; }
+.er-body { display: flex; flex: 1; min-height: 0; }
+.er-canvas { position: relative; flex: 1; min-width: 0; }
+.er-empty { position: absolute; inset: 40% 0 auto; text-align: center; color: var(--muted-foreground); z-index: 5; }
+
+.er-diagram .react-flow {
+  --xy-background-color: var(--background);
+  --xy-node-background-color: var(--card);
+  --xy-node-border: 1px solid var(--border);
+  --xy-edge-stroke: color-mix(in oklch, var(--muted-foreground) 70%, transparent);
+  --xy-minimap-background-color: var(--card);
+  --xy-controls-button-background-color: var(--card);
+  --xy-controls-button-color: var(--foreground);
+}
+.er-diagram .react-flow__node-table {
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: var(--card);
+  color: var(--foreground);
+  font-size: 12px;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.08);
+  transition: opacity 120ms;
+}
+.er-diagram .react-flow__node-table.selected { outline: 2px solid var(--primary); outline-offset: 1px; }
+.er-diagram .react-flow__node-table.is-ghost { border-style: dashed; opacity: 0.85; }
+.er-diagram .react-flow__node-table.is-view .er-table-head { font-style: italic; }
+.er-diagram .react-flow__node-table.is-dim,
+.er-diagram .react-flow__edge.is-dim { opacity: 0.25; }
+.er-diagram .react-flow__edge.is-related .react-flow__edge-path { stroke: var(--primary); stroke-width: 2.25; }
+.er-table { width: 100%; height: 100%; overflow: hidden; }
+.er-table-head {
+  display: flex;
+  align-items: baseline;
+  gap: 0.4rem;
+  height: 30px;
+  padding: 0 10px;
+  line-height: 30px;
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in oklch, var(--primary) 10%, var(--card));
+}
+.er-table-head strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.er-table-head span,
+.er-table-head em { margin-left: auto; font-size: 10px; color: var(--muted-foreground); }
+.er-table ul { margin: 0; padding: 2px 0; list-style: none; }
+.er-table li { display: grid; grid-template-columns: 22px 1fr auto; gap: 4px; height: 20px; padding: 0 10px; line-height: 20px; }
+.er-table li b { font-size: 9px; color: var(--primary); }
+.er-table li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.er-table li i { font-style: normal; color: var(--muted-foreground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 110px; }
+.er-table .er-required { font-weight: 600; }
+.er-table .er-more { color: var(--muted-foreground); }
+.er-handle { opacity: 0; top: 15px !important; }
+
+.er-details {
+  width: 20rem;
+  overflow: auto;
+  padding: 0.75rem 1rem;
+  border-left: 1px solid var(--border);
+  background: var(--card);
+  font-size: 0.8rem;
+}
+.er-details header { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
+.er-details h3 { margin: 0; font-size: 0.95rem; word-break: break-all; }
+.er-details h4 { margin: 1rem 0 0.35rem; font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted-foreground); }
+.er-muted { margin: 0.2rem 0 0.6rem; color: var(--muted-foreground); }
+.er-details ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 0.3rem; }
+.er-columns b { display: inline-block; width: 1.6rem; font-size: 0.65rem; color: var(--primary); }
+.er-columns i { font-style: normal; color: var(--muted-foreground); }
+.er-links li { display: grid; gap: 0.1rem; }
+.er-links button { justify-self: start; padding: 0; border: 0; background: none; color: var(--primary); cursor: pointer; text-decoration: underline; font: inherit; }
+.er-links span,
+.er-links em { color: var(--muted-foreground); font-style: normal; font-size: 0.75rem; }
+@media (max-width: 760px) {
+  .er-details { position: absolute; right: 0; top: 0; bottom: 0; z-index: 10; width: min(20rem, 90vw); }
+  .er-search input { width: 9rem; }
+}

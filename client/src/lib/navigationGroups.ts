@@ -7,6 +7,7 @@ import {
   FileCode2,
   Braces,
   ShieldCheck,
+  TableProperties,
   type LucideIcon,
 } from "lucide-react";
 import type { WorkspacePage } from "@/lib/workspaceNavigation";
@@ -15,6 +16,8 @@ interface Destination {
   readonly page: WorkspacePage;
   readonly icon: LucideIcon;
   readonly label: string;
+  /** Shown only in the desktop app, which can open files on disk. */
+  readonly desktopOnly?: boolean;
 }
 
 /** Pages grouped by what the user came to do: move data, or work with it. */
@@ -38,6 +41,7 @@ export const navigationGroups: readonly {
       { page: "dump", icon: FileCode2, label: "SQL dump" },
       { page: "graphql", icon: Braces, label: "GraphQL" },
       { page: "tools", icon: ShieldCheck, label: "Data tools" },
+      { page: "dbf", icon: TableProperties, label: "DBF editor", desktopOnly: true },
     ],
   },
 ];

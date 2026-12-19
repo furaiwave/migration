@@ -1,4 +1,6 @@
 import { webAccess, type WebAccess } from './web-access';
+import { setSqliteFiles, type SqliteFiles } from './sqlite-files';
+import { setDbfFiles, type DbfFiles } from './dbf-files';
 import { NestFactory } from '@nestjs/core';
 import type { Server } from 'node:http';
 import {
@@ -22,6 +24,11 @@ export interface ServerOptions {
   readonly client?: ClientFiles;
   readonly access?: WebAccess;
   readonly logger?: LogLevel[];
+  /** Desktop only: resolves SQLite file tokens. Absent in the web deployment, which refuses SQLite. */
+  readonly sqliteFiles?: SqliteFiles;
+  /** Desktop only: DBF tables edited in place. Absent in the web deployment, which refuses editing. */
+  readonly dbfFiles?: DbfFiles;
+  readonly dbfBackupRoot?: string;
 }
 
 const CONTENT_TYPES: Readonly<Record<string, string>> = {
@@ -86,6 +93,8 @@ function serveClient(files: ClientFiles) {
 }
 
 export async function startServer(options: ServerOptions) {
+  setSqliteFiles(options.sqliteFiles ?? null);
+  setDbfFiles(options.dbfFiles ?? null, options.dbfBackupRoot ?? '');
   const app = await NestFactory.create<INestApplication<Server>>(
     AppModule,
     options.logger ? { logger: options.logger } : {},

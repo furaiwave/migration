@@ -33,6 +33,7 @@ export function SqlResultsPanel({
   placeholder,
   editing,
   editable,
+  readOnly = false,
   editMessage,
   onStartEdit,
   onStopEdit,
@@ -51,6 +52,8 @@ export function SqlResultsPanel({
   editing: EditSession | null;
   /** Whether the shown result comes from one table and can be edited. */
   editable: boolean;
+  /** A read-only connection turns editing off. */
+  readOnly?: boolean;
   editMessage: string;
   onStartEdit(): void;
   onStopEdit(): void;
@@ -91,8 +94,8 @@ export function SqlResultsPanel({
         <Button
           size="sm"
           variant="outline"
-          disabled={!editable || running}
-          title={translate(editable ? "Edit values in this table" : "Only a SELECT from one table can be edited")}
+          disabled={!editable || running || readOnly}
+          title={translate(readOnly ? "Read-only connection: editing is off" : editable ? "Edit values in this table" : "Only a SELECT from one table can be edited")}
           onClick={onStartEdit}
         >
           <Pencil /> {translate("Edit data")}

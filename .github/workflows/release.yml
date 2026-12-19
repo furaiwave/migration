@@ -1,5 +1,5 @@
 # Builds the Windows app and publishes it as a GitHub release.
-#   git tag v0.1.7 && git push origin v0.1.7
+#   git tag v0.1.9 && git push origin v0.1.9
 # The tag's number becomes the app version. Run by hand (Actions -> Release -> Run workflow) it only
 # builds, and the files are attached to the run as an artifact instead of a release.
 name: Release
@@ -56,8 +56,11 @@ jobs:
         with:
           name: Data Migrator ${{ github.ref_name }}
           generate_release_notes: true
+          # latest.yml and the block map let installed copies find and download the update.
           files: |
             desktop/out/*.exe
+            desktop/out/*.blockmap
+            desktop/out/latest.yml
 
       - name: Keep the build (manual run)
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}

@@ -7,6 +7,17 @@ import {
 import { randomUUID } from 'crypto';
 import { MongoClient } from 'mongodb';
 import { MigrationConnectors } from './connectors';
+import { sqliteFile } from '../sqlite-files';
+import { existsSync, realpathSync } from 'fs';
+import { resolve } from 'path';
+
+function sameFile(a: string, b: string): boolean {
+  const canonical = (file: string) => {
+    const full = existsSync(file) ? realpathSync.native(file) : resolve(file);
+    return process.platform === 'win32' ? full.toLowerCase() : full;
+  };
+  return canonical(a) === canonical(b);
+}
 import { validateUpgrade } from './versions';
 import { chargeRow, MAX_MIGRATION_BYTES } from './limits';
 import {
@@ -46,9 +57,15 @@ const failure = (error: unknown): string =>
 export function validateConnection(input: MigrationConnection) {
   if (
     !input ||
-    !['mysql', 'mongo', 'postgres', 'mssql', 'redis'].includes(input.engine)
+    !['mysql', 'mongo', 'postgres', 'mssql', 'redis', 'sqlite'].includes(
+      input.engine,
+    )
   )
     throw new BadRequestException('Unsupported database engine');
+  if (input.engine === 'sqlite') {
+    sqliteFile(input.file);
+    return;
+  }
   if (
     typeof input.database !== 'string' ||
     !input.database.trim() ||
@@ -173,11 +190,30 @@ export class MigrationService {
       );
     validateConnection(request.source);
     validateConnection(request.target);
+    // One file as both ends locks itself: the reading side's shared lock stalls every write.
+    if (
+      request.source.engine === 'sqlite' &&
+      request.target.engine === 'sqlite' &&
+      sameFile(
+        sqliteFile(request.source.file).path,
+        sqliteFile(request.target.file).path,
+      )
+    )
+      throw new BadRequestException(
+        'Choose a different destination file: the source file cannot also be the destination',
+      );
     if (
       request.mode !== undefined &&
       !['transfer', 'upgrade'].includes(request.mode)
     )
       throw new BadRequestException('Unsupported migration mode');
+    if (
+      request.mode === 'upgrade' &&
+      (request.source.engine === 'sqlite' || request.target.engine === 'sqlite')
+    )
+      throw new BadRequestException(
+        'Version upgrade is not available for SQLite files',
+      );
     if (
       request.mode === 'upgrade' &&
       request.source.engine !== request.target.engine
@@ -192,7 +228,7 @@ export class MigrationService {
     )
       throw new BadRequestException('Select between 1 and 200 source objects');
     const engine = request.target.engine;
-    const schema = ['mysql', 'mongo', 'redis'].includes(engine)
+    const schema = ['mysql', 'mongo', 'redis', 'sqlite'].includes(engine)
       ? ''
       : request.targetSchema || (engine === 'postgres' ? 'public' : 'dbo');
     const prefix = request.redisPrefix ?? 'migration';

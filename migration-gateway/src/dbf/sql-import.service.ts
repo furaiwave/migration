@@ -6,6 +6,11 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { randomUUID } from 'crypto';
+import { basename } from 'path';
+import { sqliteFile } from '../sqlite-files';
+import { nodeSqlite } from '../node-sqlite';
+import { eventLoopTurns } from '../event-loop';
+import { sqliteType } from '../migration/sql';
 import { Client } from 'pg';
 import type { Transaction as MssqlTransaction } from 'mssql';
 import {
@@ -65,9 +70,28 @@ class Cancelled extends Error {}
 export const quoteIdentifier = (name: string) =>
   '"' + name.replace(/"/g, '""') + '"';
 const columnsOf = (t: DocumentTable) => t.columns.filter((c) => !c.excluded);
+/** SQLite storage classes, shared with database migrations; exact decimals stay TEXT. */
+function sqliteNativeType(c: DocumentColumn): string {
+  switch (c.kind) {
+    case 'bool':
+      return sqliteType('boolean');
+    case 'int32':
+      return sqliteType('integer');
+    case 'double':
+      return sqliteType('float');
+    case 'binary':
+    case 'memoBinary':
+      return sqliteType('binary');
+    case 'number':
+      return sqliteType(c.field.type === 'F' ? 'float' : 'decimal');
+    default:
+      return sqliteType('text');
+  }
+}
 export function nativeType(c: DocumentColumn, dialect: SqlDialect): string {
   const override = (c as DocumentColumn & { sqlType?: string }).sqlType;
   if (override) return override;
+  if (dialect === 'sqlite') return sqliteNativeType(c);
   switch (c.kind) {
     case 'bool':
       return dialect === 'postgres' ? 'boolean' : 'bit';
@@ -153,6 +177,49 @@ export function parameterValue(
   return value;
 }
 
+const versionQuery = (dialect: SqlDialect) =>
+  dialect === 'sqlite'
+    ? "SELECT 'SQLite ' || sqlite_version() AS version"
+    : dialect === 'postgres'
+      ? 'SELECT version() AS version'
+      : 'SELECT @@VERSION AS version';
+/** What the result names as the destination: the file for SQLite, else the database. */
+const databaseName = (dialect: SqlDialect, input: SqlConnectionInput) =>
+  dialect === 'sqlite' ? basename(sqliteFile(input.file).path) : input.database;
+/** A SQLite file through node:sqlite; the desktop app granted it and the gateway resolves it. */
+function connectSqlite(input: SqlConnectionInput): Promise<SqlAdapter> {
+  const { path } = sqliteFile(input.file);
+  let db: InstanceType<ReturnType<typeof nodeSqlite>['DatabaseSync']>;
+  try {
+    db = new (nodeSqlite().DatabaseSync)(path);
+    db.exec('PRAGMA busy_timeout = 5000');
+  } catch {
+    throw new BadRequestException('The SQLite file could not be opened');
+  }
+  const run = (sql: string) => {
+    db.exec(sql);
+    return Promise.resolve();
+  };
+  return Promise.resolve({
+    query: (sql, params = []) =>
+      Promise.resolve(
+        db
+          .prepare(sql)
+          .all(
+            ...params.map(({ value }) =>
+              typeof value === 'boolean' ? (value ? 1 : 0) : value,
+            ),
+          ) as Record<string, unknown>[],
+      ),
+    begin: () => run('BEGIN IMMEDIATE; PRAGMA defer_foreign_keys = ON'),
+    commit: () => run('COMMIT'),
+    rollback: () => run('ROLLBACK'),
+    close: () => {
+      if (db.isOpen) db.close();
+      return Promise.resolve();
+    },
+  });
+}
 @Injectable()
 export class SqlImportService {
   private readonly jobs = new Map<string, Job>();
@@ -254,12 +321,21 @@ export class SqlImportService {
           throw new BadRequestException(
             'Foreign key numeric precision exceeds SQL Server limits',
           );
-        type = dialect === 'postgres' ? 'numeric' : 'decimal(38,' + scale + ')';
+        type =
+          dialect === 'sqlite'
+            ? 'TEXT'
+            : dialect === 'postgres'
+              ? 'numeric'
+              : 'decimal(38,' + scale + ')';
       } else if (
         columns.every((c) => c.kind === 'date' || c.kind === 'datetime')
       )
         type =
-          dialect === 'postgres' ? 'timestamp without time zone' : 'datetime2';
+          dialect === 'sqlite'
+            ? 'TEXT'
+            : dialect === 'postgres'
+              ? 'timestamp without time zone'
+              : 'datetime2';
       else
         throw new BadRequestException(
           'Incompatible native foreign key types; disable foreign keys to import these tables',
@@ -290,7 +366,7 @@ export class SqlImportService {
         );
       if (
         columnsOf(t).length + (t.deletedName ? 1 : 0) >
-        (dialect === 'mssql' ? 1024 : 1600)
+        (dialect === 'mssql' ? 1024 : dialect === 'sqlite' ? 2000 : 1600)
       )
         throw new BadRequestException(
           'Too many columns for the target database',
@@ -355,15 +431,11 @@ export class SqlImportService {
   ): Promise<MysqlConnectionInfo> {
     const db = await this.connect(dialect, input);
     try {
-      const rows = await db.query(
-        dialect === 'postgres'
-          ? 'SELECT version() AS version'
-          : 'SELECT @@VERSION AS version',
-      );
+      const rows = await db.query(versionQuery(dialect));
       return {
         serverVersion:
           typeof rows[0]?.version === 'string' ? rows[0].version : 'unknown',
-        databases: [input.database],
+        databases: [databaseName(dialect, input)],
       };
     } catch {
       throw new BadRequestException(
@@ -419,7 +491,7 @@ export class SqlImportService {
         sessionId: session.id,
         id: randomUUID(),
         dialect,
-        database: input.database,
+        database: databaseName(dialect, input),
         startedAt: Date.now(),
         state: 'running',
         cancel: false,
@@ -478,8 +550,10 @@ export class SqlImportService {
     db: SqlAdapter,
   ) {
     const q = quoteIdentifier;
+    const sqlite = job.dialect === 'sqlite';
     const schema = job.dialect === 'postgres' ? 'public' : 'dbo';
-    const table = (name: string) => q(schema) + '.' + q(name);
+    const table = (name: string) => (sqlite ? '' : q(schema) + '.') + q(name);
+    const turn = eventLoopTurns();
     const check = () => {
       if (job.cancel) throw new Cancelled();
     };
@@ -495,6 +569,42 @@ export class SqlImportService {
             'DROP TABLE IF EXISTS ' +
               plan.tables.map((t) => table(t.table)).join(', '),
           );
+        else if (sqlite) {
+          // DROP TABLE runs an implicit DELETE that fires ON DELETE actions in other tables:
+          // refuse when a table outside this import depends on one being replaced.
+          const replaced = new Set(
+            plan.tables.map((t) => t.table.toLowerCase()),
+          );
+          const others = await db.query(
+            "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'",
+          );
+          for (const { name } of others) {
+            if (replaced.has(String(name).toLowerCase())) continue;
+            const refs = await db.query(
+              'SELECT "table" AS parent FROM pragma_foreign_key_list(?)',
+              [
+                {
+                  value: String(name),
+                  column: { ...columnsOf(source.tables[0])[0], kind: 'text' },
+                },
+              ],
+            );
+            if (refs.some((r) => replaced.has(String(r.parent).toLowerCase())))
+              throw Object.assign(
+                new Error('Referenced by a table outside this import'),
+                {
+                  code: 'EXTERNAL_REFERENCE',
+                },
+              );
+          }
+        }
+        if (job.dialect === 'postgres') {
+          // Dropped above in one statement.
+        } else if (sqlite)
+          for (const t of plan.tables) {
+            check();
+            await db.query('DROP TABLE IF EXISTS ' + table(t.table));
+          }
         else {
           // Only remove FKs between tables in this plan. External dependencies cause a rollback.
           const names = new Set(plan.tables.map((t) => t.table));
@@ -516,7 +626,67 @@ export class SqlImportService {
         }
       }
       const created = new Set<string>();
-      for (const t of source.tables.filter((t) => !t.excluded))
+      const live = source.tables.filter((t) => !t.excluded);
+      const ensureTable = async (t: DocumentTable, deleted: boolean) => {
+        const name = deleted ? t.deletedName! : t.name;
+        const columns = columnsOf(t);
+        const exists = await db.query(
+          sqlite
+            ? "SELECT 1 AS present FROM sqlite_schema WHERE type='table' AND name=? COLLATE NOCASE"
+            : job.dialect === 'postgres'
+              ? 'SELECT 1 AS present FROM information_schema.tables WHERE table_schema=$1 AND table_name=$2'
+              : 'SELECT 1 AS present FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA=@p0 AND TABLE_NAME=@p1',
+          (sqlite ? [name] : [schema, name]).map((value) => ({
+            value,
+            column: { ...columns[0], kind: 'text' as const },
+          })),
+        );
+        if (!exists.length) {
+          const definitions = columns.map(
+            (c) =>
+              q(c.name) +
+              ' ' +
+              nativeType(c, job.dialect) +
+              (!deleted && !c.nullable ? ' NOT NULL' : ' NULL') +
+              (!deleted && c.key === 'PRI'
+                ? ' PRIMARY KEY'
+                : !deleted && c.key === 'UNI'
+                  ? ' UNIQUE'
+                  : ''),
+          );
+          if (deleted)
+            definitions.unshift(q('_dbf_recno') + ' integer NOT NULL');
+          // SQLite cannot add a foreign key later: declare it with the table. Checks
+          // are deferred to COMMIT, so rows may arrive in any order.
+          if (sqlite && !deleted)
+            for (const link of source.links.filter(
+              (l) => l.child.table === t,
+            )) {
+              definitions.push(
+                'FOREIGN KEY (' +
+                  q(link.child.column) +
+                  ') REFERENCES ' +
+                  q(link.parent.table.name) +
+                  ' (' +
+                  q(link.parent.column) +
+                  ')',
+              );
+              job.progress.foreignKeysDone++;
+            }
+          await db.query(
+            'CREATE TABLE ' + table(name) + ' (' + definitions.join(', ') + ')',
+          );
+          created.add(name);
+        }
+      };
+      // SQLite resolves a foreign key's parent table on every insert: create them all first.
+      if (sqlite)
+        for (const t of live)
+          for (const deleted of t.deletedName ? [false, true] : [false]) {
+            check();
+            await ensureTable(t, deleted);
+          }
+      for (const t of live)
         for (const deleted of t.deletedName ? [false, true] : [false]) {
           check();
           const name = deleted ? t.deletedName! : t.name;
@@ -527,39 +697,7 @@ export class SqlImportService {
           p.tableIndex++;
           p.tableRowsDone = 0;
           p.tableRows = expected.rowCount;
-          const exists = await db.query(
-            job.dialect === 'postgres'
-              ? 'SELECT 1 AS present FROM information_schema.tables WHERE table_schema=$1 AND table_name=$2'
-              : 'SELECT 1 AS present FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA=@p0 AND TABLE_NAME=@p1',
-            [schema, name].map((value) => ({
-              value,
-              column: { ...columns[0], kind: 'text' as const },
-            })),
-          );
-          if (!exists.length) {
-            const definitions = columns.map(
-              (c) =>
-                q(c.name) +
-                ' ' +
-                nativeType(c, job.dialect) +
-                (!deleted && !c.nullable ? ' NOT NULL' : ' NULL') +
-                (!deleted && c.key === 'PRI'
-                  ? ' PRIMARY KEY'
-                  : !deleted && c.key === 'UNI'
-                    ? ' UNIQUE'
-                    : ''),
-            );
-            if (deleted)
-              definitions.unshift(q('_dbf_recno') + ' integer NOT NULL');
-            await db.query(
-              'CREATE TABLE ' +
-                table(name) +
-                ' (' +
-                definitions.join(', ') +
-                ')',
-            );
-            created.add(name);
-          }
+          if (!sqlite) await ensureTable(t, deleted);
           if (!options.includeData) continue;
           const names = [
             ...(deleted ? ['_dbf_recno'] : []),
@@ -584,6 +722,8 @@ export class SqlImportService {
           let bytes = 0;
           const flush = async () => {
             if (!tuples.length) return;
+            // node:sqlite and the DBF reader are synchronous: give Stop, status and the window a turn.
+            if (sqlite) await turn();
             check();
             await db.query(
               'INSERT INTO ' +
@@ -615,9 +755,11 @@ export class SqlImportService {
                   : Buffer.isBuffer(param.value)
                     ? param.value.length
                     : 8;
-              return job.dialect === 'postgres'
-                ? '$' + params.length
-                : '@p' + (params.length - 1);
+              return sqlite
+                ? '?'
+                : job.dialect === 'postgres'
+                  ? '$' + params.length
+                  : '@p' + (params.length - 1);
             });
             tuples.push('(' + placeholders.join(',') + ')');
             if (tuples.length >= batchRows || bytes >= 1024 * 1024)
@@ -629,7 +771,8 @@ export class SqlImportService {
       for (const link of source.links) {
         check();
         // Existing tables keep their constraints; append never modifies their schema.
-        if (!created.has(link.child.table.name)) continue;
+        // SQLite declared its keys with CREATE TABLE.
+        if (sqlite || !created.has(link.child.table.name)) continue;
         await db.query(
           'ALTER TABLE ' +
             table(link.child.table.name) +
@@ -644,6 +787,25 @@ export class SqlImportService {
         job.progress.foreignKeysDone++;
       }
       job.progress.phase = 'verifying';
+      // Deferred keys would only fail at COMMIT, where the outcome reads as uncertain:
+      // check the tables this import created first.
+      if (sqlite)
+        for (const name of created) {
+          check();
+          const broken = await db.query(
+            'SELECT 1 AS broken FROM pragma_foreign_key_check(?) LIMIT 1',
+            [
+              {
+                value: name,
+                column: { ...columnsOf(live[0])[0], kind: 'text' },
+              },
+            ],
+          );
+          if (broken.length)
+            throw Object.assign(new Error('Foreign key check failed'), {
+              code: 'FOREIGN_KEY',
+            });
+        }
       const verified: MysqlImportResult['tables'][number][] = [];
       for (const t of plan.tables) {
         check();
@@ -669,11 +831,7 @@ export class SqlImportService {
           importedRows: count,
         });
       }
-      const version = await db.query(
-        job.dialect === 'postgres'
-          ? 'SELECT version() AS version'
-          : 'SELECT @@VERSION AS version',
-      );
+      const version = await db.query(versionQuery(job.dialect));
       check();
       commitStarted = true;
       await db.commit();
@@ -730,6 +888,7 @@ export class SqlImportService {
     dialect: SqlDialect,
     input: SqlConnectionInput,
   ): Promise<SqlAdapter> {
+    if (dialect === 'sqlite') return connectSqlite(input);
     if (dialect === 'postgres') {
       const client = new Client({
         host: input.host,

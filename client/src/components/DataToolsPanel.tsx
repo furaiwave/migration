@@ -113,6 +113,7 @@ function ConnectionPanel({
                 mssql: 1433,
                 mongo: 27017,
                 redis: 6379,
+                sqlite: 0, // not offered here: data tools work with servers
               }[engine],
               password: "",
               uri: "",
@@ -327,13 +328,18 @@ function ResultPanel({ result }: { result: Record<string, unknown> }) {
           <table className="w-full text-left text-xs">
             <thead>
               <tr>
-                {["Issue", "Table", "Column", "Primary key", "Record", "Offset"].map(
-                  (label) => (
-                    <th className="border-b p-2" key={label}>
-                      {t(label)}
-                    </th>
-                  ),
-                )}
+                {[
+                  "Issue",
+                  "Table",
+                  "Column",
+                  "Primary key",
+                  "Record",
+                  "Offset",
+                ].map((label) => (
+                  <th className="border-b p-2" key={label}>
+                    {t(label)}
+                  </th>
+                ))}
               </tr>
             </thead>
             <tbody>
@@ -354,7 +360,9 @@ function ResultPanel({ result }: { result: Record<string, unknown> }) {
                           : ""),
                     )}
                   </td>
-                  <td className="max-w-64 break-all border-b p-2 font-mono">{String(issue.key ?? "")}</td>
+                  <td className="max-w-64 break-all border-b p-2 font-mono">
+                    {String(issue.key ?? "")}
+                  </td>
                   <td className="border-b p-2">
                     {String(issue.record ?? issue.row ?? "")}
                   </td>

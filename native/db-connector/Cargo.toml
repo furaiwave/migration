@@ -4,7 +4,7 @@ version = "0.1.7"
 edition = "2021"
 
 [dependencies]
-rusqlite = { version = "0.38", features = ["bundled"] }
+rusqlite = { version = "0.38", features = ["bundled", "column_decltype", "hooks"] }
 parquet = { version = "60", default-features = false }
 sha2 = "0.10"
 serde = { version = "1", features = ["derive"] }
@@ -22,8 +22,14 @@ mongodb = "=3.3.0"
 sysinfo = "0.33"
 redis = { version = "0.32", default-features = false, features = ["tokio-native-tls-comp"] }
 
+base64 = "0.22"
+
 [target.'cfg(windows)'.dependencies]
 winreg = "0.55"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_IO"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [profile.release]
 strip = true

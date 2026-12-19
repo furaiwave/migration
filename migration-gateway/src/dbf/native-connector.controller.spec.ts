@@ -7,6 +7,14 @@ import { NativeConnectorService } from './native-connector.service';
 describe('native feature endpoints', () => {
   let app: INestApplication<Server>;
   const native = {
+    diagram: jest.fn().mockResolvedValue({
+      engine: 'postgres',
+      database: 'legacy',
+      elapsedMs: 1,
+      truncated: false,
+      tables: [],
+      foreignKeys: [],
+    }),
     inspect: jest.fn().mockResolvedValue({
       engine: 'postgres',
       database: 'legacy',
@@ -98,6 +106,31 @@ describe('native feature endpoints', () => {
     await request(app.getHttpServer())
       .post('/dbf/native/inspect')
       .send({ ...settings, query: 'DROP TABLE clients' })
+      .expect(400);
+  });
+  test('reads a diagram with an optional schema, kept apart from the connection', async () => {
+    const settings = {
+      engine: 'postgres',
+      host: 'localhost',
+      database: 'legacy',
+    };
+    await request(app.getHttpServer())
+      .post('/dbf/native/diagram')
+      .send({ ...settings, schema: 'sales' })
+      .expect(200);
+    expect(native.diagram).toHaveBeenLastCalledWith(settings, 'sales');
+    await request(app.getHttpServer())
+      .post('/dbf/native/diagram')
+      .send(settings)
+      .expect(200);
+    expect(native.diagram).toHaveBeenLastCalledWith(settings, undefined);
+    await request(app.getHttpServer())
+      .post('/dbf/native/diagram')
+      .send({ ...settings, schema: 'x'.repeat(129) })
+      .expect(400);
+    await request(app.getHttpServer())
+      .post('/dbf/native/diagram')
+      .send({ ...settings, sql: 'DROP TABLE t' })
       .expect(400);
   });
 });

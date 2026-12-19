@@ -1,7 +1,7 @@
 {
   "name": "data-migrator",
   "productName": "Data Migrator",
-  "version": "0.1.7",
+  "version": "0.1.9",
   "description": "Inspect legacy table files and migrate data between MySQL, MongoDB, PostgreSQL, Microsoft SQL Server and Redis",
   "author": "furaiwave",
   "private": true,
@@ -23,6 +23,9 @@
     "files": [
       "main.cjs",
       "graceful-quit.cjs",
+      "updater.cjs",
+      "sqlite-files.cjs",
+      "preload.cjs",
       "app/**/*",
       "assets/icon.ico",
       "assets/icon.png",
@@ -57,11 +60,27 @@
           "**/*"
         ]
       }
+    ],
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "furaiwave",
+        "repo": "migration",
+        "releaseType": "release"
+      }
     ]
   },
   "devDependencies": {
     "electron": "^45.3.0",
     "electron-builder": "^26.18.0",
     "esbuild": "^0.28.2"
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
+  },
+  "overrides": {
+    "electron-updater": {
+      "semver": "^7.8.6"
+    }
   }
 }

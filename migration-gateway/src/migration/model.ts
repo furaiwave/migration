@@ -49,6 +49,17 @@ export function qualified(object: PlannedObject, engine: Engine): string {
   );
 }
 export function sqlType(column: MigrationColumn, engine: Engine): string {
+  if (engine === 'sqlite')
+    // INTEGER holds 64 bits; wider values (BIGINT UNSIGNED) would turn into REAL, so keep them as text.
+    return column.kind === 'boolean' ||
+      (column.kind === 'integer' &&
+        !(column.precision && column.precision > 19))
+      ? 'INTEGER'
+      : column.kind === 'float'
+        ? 'REAL'
+        : column.kind === 'binary'
+          ? 'BLOB'
+          : 'TEXT';
   switch (column.kind) {
     case 'boolean':
       return engine === 'mysql'

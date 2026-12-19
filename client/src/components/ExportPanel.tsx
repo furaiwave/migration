@@ -4,6 +4,7 @@ import { RedisImportPanel } from './RedisImportPanel';
 import { activateNativeEngine, getNativeTarget, subscribeNativeTarget } from '@/lib/nativeTarget';
 import { useEffect, useRef } from 'react';
 import { SqlImportPanel } from './SqlImportPanel';
+import { sqliteAvailable } from '@/lib/desktopBridge';
 import { translate } from '@/i18n';
 import { useState } from "react";
 import { cn } from "@/lib/utils";
@@ -12,7 +13,7 @@ import { MongoExportPanel } from "./MongoExportPanel";
 import type { DbfRelationshipGraph } from "@/api/api.types";
 import { PlanVisibleContext } from "@/lib/planVisibility";
 
-type Target = 'mysql' | 'mongo' | 'postgres' | 'mssql' | 'redis'
+type Target = 'mysql' | 'mongo' | 'postgres' | 'mssql' | 'redis' | 'sqlite'
 
 const TARGETS: ReadonlyArray<{ value: Target; label: string; description: string }> = [
     { value: 'redis', label: 'Redis', description: '' },
@@ -20,7 +21,10 @@ const TARGETS: ReadonlyArray<{ value: Target; label: string; description: string
     { value: 'mssql', label: 'MSSQL', description: '' },
     { value: 'mysql', label: 'MySQL', get description() { return translate("Typed tables and foreign keys: .sql dump (CREATE TABLE, INSERT, FOREIGN KEY, utf8mb4) or direct import.") } },
     { value: 'mongo', label: 'MongoDB', get description() { return translate("Document collections with BSON types, primary-key _id and references: mongosh script or direct import.") } },
+    { value: 'sqlite', label: 'SQLite', get description() { return translate("Tables with foreign keys in a SQLite file on this computer: an existing file or a new one.") } },
 ]
+// SQLite files exist only in the desktop app.
+const offered = () => TARGETS.filter(t => t.value !== 'sqlite' || sqliteAvailable())
 
 // Per-browser convenience; storage may be unavailable, and then MySQL is shown first.
 const KEY = 'dbf-inspector:export-target'
@@ -30,7 +34,7 @@ function savedTarget(sessionId: string): Target {
     if (restored) return restored;
     try {
         const value = localStorage.getItem(KEY);
-        return TARGETS.some(t => t.value === value) ? value as Target : 'mysql'
+        return offered().some(t => t.value === value) ? value as Target : 'mysql'
     } catch {
         return 'mysql'
     }
@@ -69,7 +73,7 @@ export function ExportPanel({ sessionId, graph }: ExportPanelProps) {
     }, [visible])
 
     const choose = (next: Target) => {
-        activateNativeEngine(next);
+        if (next !== 'sqlite') activateNativeEngine(next);
         setTarget(next)
         setOpened((s) => new Set(s).add(next))
         try { localStorage.setItem(KEY, next) } catch { /* storage unavailable */ }
@@ -91,7 +95,7 @@ export function ExportPanel({ sessionId, graph }: ExportPanelProps) {
                     <div className="flex flex-wrap items-center gap-3">
                         <h2 className="text-sm font-semibold">{translate("Export to")}</h2>
                         <select aria-label={translate("Database")} value={target} onChange={e => choose(e.target.value as Target)} className="h-10 min-w-44 border border-input bg-background px-3 text-sm">
-                            {TARGETS.map(t => <option key={t.value} value={t.value}>{t.label}</option>)}
+                            {offered().map(t => <option key={t.value} value={t.value}>{t.label}</option>)}
                         </select>
                     </div>
                     <p className="text-xs text-muted-foreground">{TARGETS.find((t) => t.value === target)?.description}</p>
@@ -107,7 +111,7 @@ export function ExportPanel({ sessionId, graph }: ExportPanelProps) {
                         <MongoExportPanel sessionId={sessionId} graph={graph} />
                     </div>
                 )}
-                {(['postgres', 'mssql'] as const).filter(d => opened.has(d)).map(d => <div key={d} className={cn(target !== d && 'hidden')}><SqlImportPanel dialect={d} sessionId={sessionId} graph={graph} /></div>)}
+                {(['postgres', 'mssql', 'sqlite'] as const).filter(d => opened.has(d)).map(d => <div key={d} className={cn(target !== d && 'hidden')}><SqlImportPanel dialect={d} sessionId={sessionId} graph={graph} /></div>)}
             </section>
         </PlanVisibleContext.Provider>
     )

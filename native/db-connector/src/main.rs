@@ -1,8 +1,17 @@
 mod connection;
+mod dbf_write;
+#[cfg(test)]
+mod dbf_write_tests;
 mod diagnostics;
+mod diagram;
+#[cfg(test)]
+mod diagram_tests;
 mod discovery;
 mod query;
 mod schema;
+mod sqlite;
+#[cfg(test)]
+mod sqlite_tests;
 mod tools;
 mod wipe;
 use serde::{Deserialize, Serialize};
@@ -17,6 +26,7 @@ pub enum Engine {
     Mongo,
     Postgres,
     Mssql,
+    Sqlite,
 }
 impl Engine {
     pub fn port(self) -> u16 {
@@ -26,6 +36,7 @@ impl Engine {
             Self::Mongo => 27017,
             Self::Postgres => 5432,
             Self::Mssql => 1433,
+            Self::Sqlite => 0,
         }
     }
     pub fn label(self) -> &'static str {
@@ -35,6 +46,7 @@ impl Engine {
             Self::Mongo => "MongoDB",
             Self::Postgres => "PostgreSQL",
             Self::Mssql => "Microsoft SQL Server",
+            Self::Sqlite => "SQLite",
         }
     }
 }
@@ -65,11 +77,33 @@ enum Request {
     Inspect {
         connection: connection::Connection,
     },
+    /// Tables, primary and foreign keys for the ER diagram; `schema` narrows PostgreSQL/SQL Server.
+    Diagram {
+        connection: connection::Connection,
+        #[serde(default)]
+        schema: Option<String>,
+    },
     Query {
         connection: connection::Connection,
         sql: String,
         #[serde(rename = "maxRows")]
         max_rows: usize,
+    },
+    /// Write one DBF record under the record locks of the programs that share the table.
+    DbfWrite {
+        path: String,
+        #[serde(rename = "headerLength")]
+        header_length: u64,
+        #[serde(rename = "recordLength")]
+        record_length: u64,
+        #[serde(default)]
+        recno: Option<u32>,
+        /// Base64 of the record as the editor read it.
+        #[serde(default)]
+        expected: Option<String>,
+        /// Base64 of the record to write.
+        data: String,
+        date: [u8; 3],
     },
     /// Overwrite and delete temporary data inside the gateway's marked temporary folder.
     Wipe {
@@ -159,6 +193,20 @@ async fn handle_request() {
                     }
                 }
             }
+            Ok(Request::Diagram { connection, schema }) => {
+                match tokio::time::timeout(
+                    Duration::from_secs(20),
+                    diagram::read(connection, schema),
+                )
+                .await
+                {
+                    Ok(Ok(result)) => serde_json::json!({"ok":true,"result":result}),
+                    Ok(Err(message)) => serde_json::json!({"ok":false,"error":message}),
+                    Err(_) => {
+                        serde_json::json!({"ok":false,"error":"Reading the database diagram timed out"})
+                    }
+                }
+            }
             Ok(Request::Query {
                 connection,
                 sql,
@@ -167,6 +215,41 @@ async fn handle_request() {
                 Ok(result) => serde_json::json!({"ok":true,"result":result}),
                 Err(message) => serde_json::json!({"ok":false,"error":message}),
             },
+            Ok(Request::DbfWrite {
+                path,
+                header_length,
+                record_length,
+                recno,
+                expected,
+                data,
+                date,
+            }) => {
+                use base64::Engine as _;
+                let decode =
+                    |text: &str| base64::engine::general_purpose::STANDARD.decode(text).ok();
+                let change = decode(&data).and_then(|data| {
+                    let expected = match expected.as_deref() {
+                        Some(text) => Some(decode(text)?),
+                        None => None,
+                    };
+                    Some(dbf_write::Change {
+                        path: path.into(),
+                        header_length,
+                        record_length,
+                        recno,
+                        expected,
+                        data,
+                        date,
+                    })
+                });
+                match change
+                    .map(|change| dbf_write::write(&change, std::time::Duration::from_millis(1500)))
+                {
+                    Some(Ok(recno)) => serde_json::json!({"ok":true,"result":{"recno":recno}}),
+                    Some(Err(message)) => serde_json::json!({"ok":false,"error":message}),
+                    None => serde_json::json!({"ok":false,"error":"Invalid connector request"}),
+                }
+            }
             Ok(Request::Wipe { root, targets }) => match wipe::run(&root, &targets) {
                 Ok(result) => serde_json::json!({"ok":true,"result":result}),
                 Err(error) => serde_json::json!({"ok":false,"error":error}),

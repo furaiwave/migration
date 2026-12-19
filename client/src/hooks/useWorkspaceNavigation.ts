@@ -23,6 +23,7 @@ export function useWorkspaceNavigation(locked: boolean) {
         dumpOpened: current.dumpOpened || page === "dump",
         graphqlOpened: current.graphqlOpened || page === "graphql",
         toolsOpened: current.toolsOpened || page === "tools",
+        dbfOpened: current.dbfOpened || page === "dbf",
         databaseMode:
           page === "transfer" || page === "upgrade"
             ? page

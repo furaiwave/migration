@@ -1,5 +1,6 @@
 import { translate } from "@/i18n";
 import { navigationGroups } from "@/lib/navigationGroups";
+import { dbfEditAvailable } from "@/lib/desktopBridge";
 import {
   followWorkspaceLink,
   workspaceHref,
@@ -28,7 +29,7 @@ export function WorkspaceNavigation({
                 {translate(group.label)}
               </p>
             )}
-            {group.items.map(({ page: next, icon: Icon, label }) => (
+            {group.items.filter((item) => !item.desktopOnly || dbfEditAvailable()).map(({ page: next, icon: Icon, label }) => (
               <a
                 key={next}
                 href={workspaceHref(next)}

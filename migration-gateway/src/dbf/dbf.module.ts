@@ -10,6 +10,7 @@ import { RedisImportService } from './redis-import.service';
 import { NativeConnectorController } from './native-connector.controller';
 import { NativeConnectorService } from './native-connector.service';
 import { SqlImportController } from './sql-import.controller';
+import { DbfEditController } from './dbf-edit.controller';
 import { SqlImportService } from './sql-import.service';
 import { Module } from '@nestjs/common';
 import { PrivacyController } from '../privacy/privacy.controller';
@@ -30,6 +31,7 @@ import { MongoImportService } from './mongo-import.service';
     RedisImportController,
     DbfController,
     SqlImportController,
+    DbfEditController,
     NativeConnectorController,
     PrivacyController,
   ],

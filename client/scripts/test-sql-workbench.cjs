@@ -178,3 +178,74 @@ test('snippets use each dialect\'s syntax', () => {
     for (const s of assist.snippetsFor(dialect)) assert.doesNotMatch(s.body, /\$\{\d/, s.label + ': numbered fields would be empty');
   }
 });
+
+test('the safety check flags writes and statements that are hard to undo', () => {
+  const safety = load('sqlSafety');
+  const risks = (sql, dialect = 'postgres') => safety.scriptRisks(sql, dialect).map((r) => [r.index, r.danger ?? 'write']);
+  eq(risks('SELECT * FROM t; SHOW search_path; EXPLAIN SELECT 1; SET x = 1; VALUES (1)'), []);
+  eq(risks('DELETE FROM t'), [[1, 'delete-all']]);
+  eq(risks('DELETE FROM t WHERE id = 1'), [[1, 'write']]);
+  eq(risks("UPDATE t SET a = (SELECT max(b) FROM u WHERE u.id = 1)"), [[1, 'update-all']], 'a WHERE inside a subquery does not bound the UPDATE');
+  eq(risks("UPDATE t SET note = 'no WHERE here' WHERE id = 2"), [[1, 'write']]);
+  eq(risks("UPDATE t SET note = 'WHERE in a string'"), [[1, 'update-all']]);
+  eq(risks('select 1; drop table t; truncate u'), [[2, 'drop'], [3, 'truncate']]);
+  eq(risks('ALTER TABLE t DROP COLUMN c'), [[1, 'drop']]);
+  eq(risks('ALTER TABLE t ADD COLUMN c int'), [[1, 'write']]);
+  eq(risks('WITH gone AS (DELETE FROM t RETURNING *) SELECT count(*) FROM gone'), [[1, 'write']]);
+  eq(risks('WITH x AS (SELECT 1) DELETE FROM t'), [[1, 'delete-all']]);
+  eq(risks('WITH x AS (SELECT 1) SELECT * FROM x'), []);
+  eq(risks('EXPLAIN ANALYZE DELETE FROM t'), [[1, 'delete-all']]);
+  eq(risks('EXPLAIN (ANALYZE, BUFFERS) UPDATE t SET a = 1 WHERE id = 1'), [[1, 'write']]);
+  eq(risks('EXPLAIN DELETE FROM t'), [], 'a plain EXPLAIN does not run the statement');
+  eq(risks('SELECT * INTO copy FROM t'), [[1, 'write']]);
+  eq(risks('SELECT a INTO @v FROM t', 'mysql'), []);
+  eq(risks("SELECT a INTO OUTFILE '/tmp/x' FROM t", 'mysql'), [[1, 'write']]);
+  eq(risks('-- DROP TABLE t\nSELECT 1 /* DELETE FROM t */'), [], 'comments are not code');
+  eq(risks('EXEC sp_rename N\'a\', N\'b\'', 'mssql'), [[1, 'write']]);
+  eq(risks('CREATE FUNCTION f() RETURNS int AS $$ DELETE FROM t; SELECT 1 $$ LANGUAGE sql'), [[1, 'write']]);
+  assert.match(safety.readOnlyPrefix('postgres'), /READ ONLY;\n$/);
+  assert.match(safety.readOnlyPrefix('mysql'), /^SET SESSION TRANSACTION READ ONLY;/);
+  assert.equal(safety.readOnlyPrefix('mssql'), null);
+});
+
+test('the tree menu writes SQL for the dialect', () => {
+  const t = load('sqlTemplates');
+  const users = { kind: 'table', path: ['public', 'users'], columns: [
+    { name: 'id', dataType: 'bigint', nullable: false, primary: true },
+    { name: 'Full Name', dataType: 'text', nullable: true },
+  ] };
+  assert.equal(t.countSql('mssql', ['dbo', 'u']), 'SELECT count(*) AS total\nFROM [dbo].[u];');
+  assert.equal(t.selectColumnsSql('postgres', users, 50), 'SELECT\n  "id",\n  "Full Name"\nFROM "public"."users"\nLIMIT 50;');
+  assert.match(t.selectColumnsSql('mssql', users, 10), /^SELECT TOP \(10\)\n/);
+  assert.equal(t.insertSql('postgres', users), 'INSERT INTO "public"."users" ("id", "Full Name")\nVALUES (\n  NULL, -- id bigint PK NOT NULL\n  NULL -- Full Name text\n);');
+  const update = t.updateSql('postgres', users);
+  assert.match(update, /SET\n  "Full Name" = NULL -- Full Name text\nWHERE "id" = NULL;$/);
+  assert.match(t.updateSql('mysql', { ...users, columns: users.columns.map((c) => ({ ...c, primary: false })) }), /WHERE 1 = 0;$/, 'without a key nothing matches');
+  assert.equal(t.createTableSql('postgres', users).split('\n').slice(1).join('\n'), 'CREATE TABLE "public"."users" (\n  "id" bigint NOT NULL,\n  "Full Name" text,\n  PRIMARY KEY ("id")\n);');
+  assert.equal(t.definitionQuery('postgres', users), null);
+  eq(t.definitionQuery('mysql', { ...users, path: ['shop', 'users'] }), { sql: 'SHOW CREATE TABLE `shop`.`users`;', cell: [0, 1] });
+  assert.equal(t.definitionQuery('sqlite', { ...users, path: ['main', "o'k"] }).sql, "SELECT sql FROM \"main\".sqlite_master WHERE name = 'o''k';");
+  assert.match(t.definitionQuery('postgres', { ...users, kind: 'view' }).sql, /pg_get_viewdef\('"public"\."users"'::regclass, true\)/);
+  assert.match(t.definitionQuery('mssql', { ...users, kind: 'view', path: ['dbo', 'v'] }).sql, /OBJECT_DEFINITION\(OBJECT_ID\(N'\[dbo\]\.\[v\]'\)\)/);
+  assert.match(t.distinctValuesSql('postgres', ['t'], 'status', 100), /GROUP BY "status"\nORDER BY total DESC\nLIMIT 100;$/);
+});
+
+test('SQLite connections keep only the file token and its name', () => {
+  const editor = load('sqlEditor');
+  const file = 'sqlite-' + 'b'.repeat(32);
+  const sqlite = { engine: 'sqlite', file, fileName: 'shop.db', host: 'h', port: 5, user: 'u', password: 'p', database: 'x', encrypt: true };
+  const saved = { engine: 'sqlite', host: '', port: 0, user: '', database: 'main', encrypt: false, trustServerCertificate: false, file, fileName: 'shop.db' };
+  eq(editor.safeConnection(sqlite), saved, 'no host, user or password is kept for a file');
+  assert.equal(editor.safeConnection({ ...sqlite, file: 'C:/Windows/win.ini' }), null, 'a path is never a token');
+  assert.equal(editor.safeConnection({ ...sqlite, fileName: '' }), null);
+  eq(editor.connectionBody({ ...saved, password: '' }, true), { engine: 'sqlite', file, readOnly: true });
+  eq(editor.connectionBody({ ...saved, password: '' }, false), { engine: 'sqlite', file });
+  assert.equal(editor.connectionLabel(saved), 'SQLite · shop.db');
+
+  const pg = { engine: 'postgres', host: 'db', port: 5432, user: 'ann', password: 'pw', database: 'shop', encrypt: true, trustServerCertificate: false };
+  assert.equal(editor.safeConnection({ ...pg, file }).file, undefined, 'a token belongs only to SQLite');
+  eq(editor.connectionBody({ ...pg, file, fileName: 'x' }, true), pg, 'server connections are sent as they are');
+  assert.equal(editor.connectionLabel(pg), 'PostgreSQL · ann@db:5432');
+  assert.equal(editor.ENGINE_NAMES.sqlite, 'SQLite');
+  assert.equal(editor.isEditorEngine('sqlite'), true);
+});

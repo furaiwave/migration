@@ -42,6 +42,7 @@ import { lastSession, rememberSession } from "@/lib/lastSession";
 import { closeSessionOnExit } from "@/lib/privacy";
 
 const DataToolsPanel = lazy(() => import("@/components/DataToolsPanel"));
+const DbfEditorPanel = lazy(() => import("@/components/DbfEditorPanel"));
 const GraphqlWorkspace = lazy(() => import("@/components/GraphqlWorkspace"));
 const SqlWorkspace = lazy(() => import("@/components/SqlWorkspace"));
 
@@ -70,6 +71,7 @@ export default function App() {
     dumpOpened,
     graphqlOpened,
     toolsOpened,
+    dbfOpened,
     navigate,
     revealDatabaseJob,
   } = useWorkspaceNavigation(navigationLocked);
@@ -235,6 +237,9 @@ export default function App() {
         </div>
         <div hidden={page !== "tools"}>
           {toolsOpened && <Suspense fallback={<p>{translate("Checking\u2026")}</p>}><DataToolsPanel /></Suspense>}
+        </div>
+        <div hidden={page !== "dbf"}>
+          {dbfOpened && <Suspense fallback={<p>{translate("Checking\u2026")}</p>}><DbfEditorPanel /></Suspense>}
         </div>
         <div hidden={page !== "files"}>
           <WorkspaceOverview

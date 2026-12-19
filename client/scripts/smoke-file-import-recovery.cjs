@@ -27,6 +27,7 @@ let stops = 0;
 let migrationPolls = 0;
 /** What the fake server reports as running: jobs neither finished, cancelled nor missing. */
 let serverJobs = [];
+let lastStart = null;
 let serverMigrationJob = null;
 const errors = [];
 let browser, socket, send;
@@ -73,7 +74,7 @@ async function main() {
       if(message.method!=='Fetch.requestPaused')return;
       const {requestId,request}=message.params;
       const route=new URL(request.url).pathname;
-      const match=/^\/dbf\/(?:(?:sql\/(postgres|mssql))|(mysql|mongo|redis))\/import\/([^/]+)$/.exec(route);
+      const match=/^\/dbf\/(?:(?:sql\/(postgres|mssql|sqlite))|(mysql|mongo|redis))\/import\/([^/]+)$/.exec(route);
       let data=session,code=200;
       if(request.method==='OPTIONS')data={};
       else if(match){
@@ -86,7 +87,7 @@ async function main() {
           else data=status(engine,finished.has(engine)?'done':'running');
         }
       }
-      else if(request.method==='POST'&&/\/import$/.test(route)){starts++;if(allowStart){data=status('mysql','running');code=202;serverJobs=[{sessionId,engine:'mysql',jobId:'resume-mysql'}];}else{code=500;data={message:'Unexpected repeated import'};}}
+      else if(request.method==='POST'&&/\/import$/.test(route)){starts++;lastStart={route,body:JSON.parse(request.postData)};if(allowStart){data=status('mysql','running');code=202;serverJobs=[{sessionId,engine:'mysql',jobId:'resume-mysql'}];}else{code=500;data={message:'Unexpected repeated import'};}}
       else if(route==='/dbf/privacy/running')data={fileImports:serverJobs.filter(ref=>!finished.has(ref.engine)&&!missing.has(ref.engine)),migrationJob:serverMigrationJob};
       else if(route.includes('/mysql/plan'))data={database:null,tables:[],foreignKeys:[],warnings:[],quality:[]};
       else if(route.includes('/mongo/plan'))data={database:null,collections:[],references:[],warnings:[],quality:[]};
@@ -201,6 +202,28 @@ async function main() {
     assert.equal(await evaluate("document.querySelector('#mysqlPassword').value"),'','passwords remain empty after reload');
     await evaluate(stopButtons+'[0].click()');
     await waitFor(resetButton+'?.disabled === false');
+    // A browser has no SQLite target; the desktop app reattaches a running DBF → SQLite import like the others.
+    assert.equal(await evaluate("Array.from(document.querySelector('#transfer .workspace-target-heading select').options).some(o=>o.value==='sqlite')"),false,'a browser offers no SQLite file');
+    const token='sqlite-'+'f'.repeat(32), state="async()=>({status:'unsupported',current:'0.1.8'})";
+    const bridged=await send('Page.addScriptToEvaluateOnNewDocument',{source:"window.dataMigratorDesktop={updates:{get:"+state+",check:"+state+",download:"+state+",install:"+state+",onChange:()=>()=>{}},files:{openSqlite:async()=>({token:'"+token+"',name:'legacy.sqlite'}),createSqlite:async()=>({token:'"+token+"',name:'new.sqlite'})}};"});
+    finished.delete('sqlite');
+    await open([reference('sqlite')]);
+    await waitFor(stopButtons+'.length === 1');
+    assert.equal(await evaluate("document.querySelector('#transfer .workspace-target-heading select').value"),'sqlite','a running SQLite import is restored');
+    assert.equal(await evaluate("!!document.querySelector('#transfer [data-sqlite-file]') && !Array.from(document.querySelectorAll('#transfer label')).some(l=>l.offsetParent&&['Host','Port','User','Password'].includes(l.firstChild?.textContent?.trim()))"),true,'the SQLite form asks for a file, not a server');
+    finished.add('sqlite');
+    await waitFor(resetButton+'?.disabled === false');
+    await evaluate("Array.from(document.querySelectorAll('#transfer [data-sqlite-file] button')).find(b=>b.textContent.includes('Choose file')).click()");
+    await waitFor("document.querySelector('#transfer [data-sqlite-file]').textContent.includes('legacy.sqlite')");
+    const sqliteStart="Array.from(document.querySelectorAll('#transfer button')).find(b=>b.textContent.trim()==='Import → SQLite')";
+    await waitFor(sqliteStart+'?.disabled === false');
+    lastStart=null;await evaluate(sqliteStart+'.click()');
+    await waitFor('true');for(let i=0;!lastStart&&i<50;i++)await sleep(50);
+    assert.equal(lastStart?.route.endsWith('/sql/sqlite/import'),true);
+    assert.equal(lastStart.body.file,token,'the import names the file by its token');
+    assert.equal(['host','port','user','password','database','fileName'].some(k=>k in lastStart.body),false,'no server fields and no file name reach the gateway');
+    await send('Page.removeScriptToEvaluateOnNewDocument',{identifier:bridged.identifier});
+    console.log('PASS: DBF → SQLite imports reattach through the server; the form takes a file token; browsers offer no SQLite.');
     assert.deepEqual(errors,[]);
     console.log('PASS: starting through the UI stores nothing in the browser; reload reattaches via the server without credentials or repeated POST.');
     console.log('PASS: transient outages retry safely; jobs the server no longer has are not polled; hidden active imports retain the lock.');

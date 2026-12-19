@@ -92,17 +92,72 @@ fn column(
 const PG_SQL:&str="SELECT t.table_schema,t.table_name,t.table_type,c.column_name,c.data_type,c.is_nullable,COALESCE(c.ordinal_position,0)::int FROM information_schema.tables t LEFT JOIN information_schema.columns c ON c.table_catalog=t.table_catalog AND c.table_schema=t.table_schema AND c.table_name=t.table_name WHERE t.table_schema NOT IN ('pg_catalog','information_schema') AND t.table_type IN ('BASE TABLE','VIEW') ORDER BY t.table_schema,t.table_name,c.ordinal_position LIMIT 2001";
 const MYSQL_SQL:&str="SELECT t.TABLE_SCHEMA,t.TABLE_NAME,t.TABLE_TYPE,c.COLUMN_NAME,c.COLUMN_TYPE,c.IS_NULLABLE,COALESCE(c.ORDINAL_POSITION,0) FROM information_schema.TABLES t LEFT JOIN information_schema.COLUMNS c ON c.TABLE_SCHEMA=t.TABLE_SCHEMA AND c.TABLE_NAME=t.TABLE_NAME WHERE t.TABLE_SCHEMA=? AND t.TABLE_TYPE IN ('BASE TABLE','VIEW') ORDER BY t.TABLE_SCHEMA,t.TABLE_NAME,c.ORDINAL_POSITION LIMIT 2001";
 const MSSQL_SQL:&str="SELECT TOP (2001) s.name,o.name,CASE o.type WHEN 'V' THEN 'VIEW' ELSE 'BASE TABLE' END,c.name,ty.name,CASE c.is_nullable WHEN 1 THEN 'YES' ELSE 'NO' END,COALESCE(c.column_id,0) FROM sys.objects o JOIN sys.schemas s ON s.schema_id=o.schema_id LEFT JOIN sys.columns c ON c.object_id=o.object_id LEFT JOIN sys.types ty ON ty.user_type_id=c.user_type_id WHERE o.type IN ('U','V') AND o.is_ms_shipped=0 ORDER BY s.name,o.name,c.column_id";
+/// Tables and views of a SQLite file with their declared column types (`""` when none).
+fn sqlite_rows(c: &Connection) -> Result<Vec<MetadataRow>, &'static str> {
+    let db = crate::sqlite::open(c)?;
+    let mut objects = db
+        .prepare("SELECT name, type FROM sqlite_schema WHERE type IN ('table','view') AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY name LIMIT 201")
+        .map_err(|_| QUERY_FAILED)?;
+    let objects = objects
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .and_then(|rows| rows.collect::<Result<Vec<_>, _>>())
+        .map_err(|_| QUERY_FAILED)?;
+    let mut columns = db
+        .prepare("SELECT name, type, \"notnull\", cid FROM pragma_table_xinfo(?1) WHERE hidden IN (0, 2, 3) ORDER BY cid")
+        .map_err(|_| QUERY_FAILED)?;
+    let mut rows = vec![];
+    for (name, kind) in objects {
+        let kind = sql_kind(if kind == "view" { "VIEW" } else { "BASE TABLE" });
+        let list = columns
+            .query_map([&name], |row| {
+                Ok(Column {
+                    name: row.get(0)?,
+                    data_type: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                    nullable: row.get::<_, i64>(2)? == 0,
+                    ordinal: row.get::<_, i64>(3)? as u32 + 1,
+                })
+            })
+            .and_then(|rows| rows.collect::<Result<Vec<_>, _>>())
+            .map_err(|_| QUERY_FAILED)?;
+        if list.is_empty() {
+            rows.push(MetadataRow {
+                schema: "main".into(),
+                name: name.clone(),
+                kind: kind.clone(),
+                column: None,
+            });
+        }
+        for column in list {
+            rows.push(MetadataRow {
+                schema: "main".into(),
+                name: name.clone(),
+                kind: kind.clone(),
+                column: Some(column),
+            });
+        }
+    }
+    Ok(rows)
+}
 fn sql_kind(value: &str) -> String {
     if value == "VIEW" { "view" } else { "table" }.into()
 }
 pub async fn inspect(c: Connection) -> Result<Schema, &'static str> {
     let started = Instant::now();
     c.validate()?;
-    if c.engine != Engine::Mongo && c.database.trim().is_empty() {
+    if !matches!(c.engine, Engine::Mongo | Engine::Sqlite) && c.database.trim().is_empty() {
         return Err("Choose a database before inspecting its structure");
     }
     let mut database = c.database.clone();
     let rows = match c.engine {
+        Engine::Sqlite => {
+            database = "main".into();
+            let c = c.clone();
+            tokio::task::spawn_blocking(move || sqlite_rows(&c))
+                .await
+                .map_err(|_| QUERY_FAILED)??
+        }
         Engine::Redis => {
             return Err("Redis stores keys, not SQL tables; structure inspection is not supported")
         }

@@ -1,5 +1,5 @@
-import { formatMigrationSize, MAX_MIGRATION_BYTES } from '@/lib/migrationSize';
-import { getLanguage } from '@/i18n';
+import { formatMigrationSize, MAX_MIGRATION_BYTES } from "@/lib/migrationSize";
+import { getLanguage } from "@/i18n";
 import { useSessionState } from "@/state/hooks";
 import { useEffect, useState } from "react";
 import { apiRequest, ApiError } from "@/client/client";
@@ -23,6 +23,8 @@ import {
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { NativeSchemaInspector } from "./NativeSchemaInspector";
+import { sqliteAvailable } from "@/lib/desktopBridge";
+import { SqliteFileField } from "./SqliteFileField";
 
 const engines: { value: Engine; label: string; port: number }[] = [
   { value: "mysql", label: "MySQL / MariaDB", port: 3306 },
@@ -30,40 +32,65 @@ const engines: { value: Engine; label: string; port: number }[] = [
   { value: "postgres", label: "PostgreSQL", port: 5432 },
   { value: "mssql", label: "Microsoft SQL Server", port: 1433 },
   { value: "redis", label: "Redis", port: 6379 },
+  { value: "sqlite", label: "SQLite", port: 0 },
 ];
-const initialConnection = (engine: Engine = "mysql"): MigrationConnection => ({
-  engine,
-  host: "127.0.0.1",
-  port: engines.find((item) => item.value === engine)!.port,
-  user: "",
-  password: "",
-  database: engine === "redis" ? "0" : "",
-  uri:
-    engine === "redis"
-      ? "redis://127.0.0.1:6379/0"
-      : engine === "mongo"
-        ? "mongodb://127.0.0.1:27017"
-        : undefined,
-  encrypt: true,
-  trustServerCertificate: false,
-});
+/** SQLite files exist only in the desktop app, and a file has no server version to upgrade. */
+const offered = (mode: MigrationMode) =>
+  engines.filter(
+    (engine) =>
+      engine.value !== "sqlite" || (mode !== "upgrade" && sqliteAvailable()),
+  );
+/** What the gateway receives: a SQLite file is its token; the name stays on the page. */
+function migrationBody(connection: MigrationConnection): MigrationConnection {
+  if (connection.engine === "sqlite")
+    return { engine: "sqlite", database: "main", file: connection.file ?? "" };
+  const { file, fileName, ...server } = connection;
+  void file;
+  void fileName;
+  return server;
+}
+const initialConnection = (engine: Engine = "mysql"): MigrationConnection =>
+  engine === "sqlite"
+    ? { engine, database: "main" }
+    : {
+        engine,
+        host: "127.0.0.1",
+        port: engines.find((item) => item.value === engine)!.port,
+        user: "",
+        password: "",
+        database: engine === "redis" ? "0" : "",
+        uri:
+          engine === "redis"
+            ? "redis://127.0.0.1:6379/0"
+            : engine === "mongo"
+              ? "mongodb://127.0.0.1:27017"
+              : undefined,
+        encrypt: true,
+        trustServerCertificate: false,
+      };
 
 function ConnectionForm({
   title,
   value,
   disabled,
   engineLocked = false,
+  mode,
+  role,
   onChange,
 }: {
   title: string;
   value: MigrationConnection;
   disabled: boolean;
   engineLocked?: boolean;
+  mode: MigrationMode;
+  role: "source" | "target";
   onChange(value: MigrationConnection): void;
 }) {
   const change = (field: Partial<MigrationConnection>) =>
     onChange({ ...value, ...field });
   const uri = value.engine === "mongo" || value.engine === "redis";
+  const server =
+    value.engine === "sqlite" ? null : { ...value, engine: value.engine };
   return (
     <fieldset
       disabled={disabled}
@@ -81,100 +108,121 @@ function ConnectionForm({
             onChange(initialConnection(engine));
           }}
         >
-          {engines.map((engine) => (
+          {offered(mode).map((engine) => (
             <option key={engine.value} value={engine.value}>
               {engine.label}
             </option>
           ))}
         </select>
       </label>
-      {uri ? (
-        <label className="flex flex-col gap-1 text-xs">
-          URI
-          <Input
-            type="password"
-            autoComplete="off"
-            spellCheck={false}
-            value={value.uri ?? ""}
-            onChange={(event) => change({ uri: event.target.value })}
-          />
-        </label>
+      {value.engine === "sqlite" ? (
+        <SqliteFileField
+          fileName={value.file ? value.fileName : undefined}
+          allowCreate={role === "target"}
+          onChoose={(choice) =>
+            onChange({
+              engine: "sqlite",
+              database: "main",
+              file: choice.token,
+              fileName: choice.name,
+            })
+          }
+        />
       ) : (
         <>
-          <div className="grid grid-cols-[1fr_6rem] gap-2">
+          {uri ? (
             <label className="flex flex-col gap-1 text-xs">
-              {translate("Host")}
+              URI
               <Input
-                value={value.host ?? ""}
-                onChange={(event) => change({ host: event.target.value })}
+                type="password"
+                autoComplete="off"
+                spellCheck={false}
+                value={value.uri ?? ""}
+                onChange={(event) => change({ uri: event.target.value })}
               />
             </label>
-            <label className="flex flex-col gap-1 text-xs">
-              {translate("Port")}
-              <Input
-                type="number"
-                min={1}
-                max={65535}
-                value={value.port ?? ""}
-                onChange={(event) =>
-                  change({ port: Number(event.target.value) })
-                }
-              />
-            </label>
-          </div>
+          ) : (
+            <>
+              <div className="grid grid-cols-[1fr_6rem] gap-2">
+                <label className="flex flex-col gap-1 text-xs">
+                  {translate("Host")}
+                  <Input
+                    value={value.host ?? ""}
+                    onChange={(event) => change({ host: event.target.value })}
+                  />
+                </label>
+                <label className="flex flex-col gap-1 text-xs">
+                  {translate("Port")}
+                  <Input
+                    type="number"
+                    min={1}
+                    max={65535}
+                    value={value.port ?? ""}
+                    onChange={(event) =>
+                      change({ port: Number(event.target.value) })
+                    }
+                  />
+                </label>
+              </div>
+              <label className="flex flex-col gap-1 text-xs">
+                {translate("User")}
+                <Input
+                  autoComplete="off"
+                  value={value.user ?? ""}
+                  onChange={(event) => change({ user: event.target.value })}
+                />
+              </label>
+              <label className="flex flex-col gap-1 text-xs">
+                {translate("Password")}
+                <Input
+                  type="password"
+                  autoComplete="off"
+                  value={value.password ?? ""}
+                  onChange={(event) => change({ password: event.target.value })}
+                />
+              </label>
+            </>
+          )}
           <label className="flex flex-col gap-1 text-xs">
-            {translate("User")}
+            {translate("Database name")}
             <Input
-              autoComplete="off"
-              value={value.user ?? ""}
-              onChange={(event) => change({ user: event.target.value })}
+              value={value.database}
+              onChange={(event) => change({ database: event.target.value })}
             />
           </label>
-          <label className="flex flex-col gap-1 text-xs">
-            {translate("Password")}
-            <Input
-              type="password"
-              autoComplete="off"
-              value={value.password ?? ""}
-              onChange={(event) => change({ password: event.target.value })}
+          {!uri && (
+            <div className="flex flex-col gap-2 text-xs">
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={value.encrypt ?? false}
+                  onChange={(event) =>
+                    change({ encrypt: event.target.checked })
+                  }
+                />
+                TLS
+              </label>
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={value.trustServerCertificate ?? false}
+                  onChange={(event) =>
+                    change({ trustServerCertificate: event.target.checked })
+                  }
+                />
+                {translate("Trust server certificate")}
+              </label>
+            </div>
+          )}
+          {server && (
+            <NativeSchemaInspector
+              connection={server}
+              disabled={disabled}
+              title={translate("Database structure")}
             />
-          </label>
+          )}
         </>
       )}
-      <label className="flex flex-col gap-1 text-xs">
-        {translate("Database name")}
-        <Input
-          value={value.database}
-          onChange={(event) => change({ database: event.target.value })}
-        />
-      </label>
-      {!uri && (
-        <div className="flex flex-col gap-2 text-xs">
-          <label className="flex items-center gap-2">
-            <input
-              type="checkbox"
-              checked={value.encrypt ?? false}
-              onChange={(event) => change({ encrypt: event.target.checked })}
-            />
-            TLS
-          </label>
-          <label className="flex items-center gap-2">
-            <input
-              type="checkbox"
-              checked={value.trustServerCertificate ?? false}
-              onChange={(event) =>
-                change({ trustServerCertificate: event.target.checked })
-              }
-            />
-            {translate("Trust server certificate")}
-          </label>
-        </div>
-      )}
-      <NativeSchemaInspector
-        connection={value}
-        disabled={disabled}
-        title={translate("Database structure")}
-      />
     </fieldset>
   );
 }
@@ -190,10 +238,15 @@ export function DatabaseMigrationPanel({
 }) {
   useLanguage();
   const [settingsMode, setSettingsMode] = useState(mode);
-  const [source, setSource] = useSessionState(
+  const [sourceDraft, setSource] = useSessionState(
     "migration.source",
     initialConnection,
   );
+  // A version upgrade has no SQLite: a file chosen for a transfer waits until the mode returns.
+  const source =
+    mode === "upgrade" && sourceDraft.engine === "sqlite"
+      ? initialConnection()
+      : sourceDraft;
   const [targetDraft, setTarget] = useSessionState(
     "migration.target",
     initialConnection,
@@ -299,8 +352,11 @@ export function DatabaseMigrationPanel({
     setSelected([]);
     try {
       setObjects(
-        (await apiRequest("POST /dbf/migration/catalog", { body: source }))
-          .objects,
+        (
+          await apiRequest("POST /dbf/migration/catalog", {
+            body: migrationBody(source),
+          })
+        ).objects,
       );
     } catch (cause) {
       setError(errorMessage(cause));
@@ -315,8 +371,8 @@ export function DatabaseMigrationPanel({
       const result = await apiRequest("POST /dbf/migration/plan", {
         body: {
           mode,
-          source,
-          target,
+          source: migrationBody(source),
+          target: migrationBody(target),
           objects: selected,
           targetSchema: schema || undefined,
           redisPrefix: prefix,
@@ -405,6 +461,8 @@ export function DatabaseMigrationPanel({
             mode === "upgrade" ? translate("Old server") : translate("Source")
           }
           value={source}
+          mode={mode}
+          role="source"
           disabled={locked}
           onChange={(value) => {
             setSource(value);
@@ -424,6 +482,8 @@ export function DatabaseMigrationPanel({
               : translate("Destination")
           }
           engineLocked={mode === "upgrade"}
+          mode={mode}
+          role="target"
           value={target}
           disabled={locked}
           onChange={(value) => {
@@ -606,7 +666,9 @@ export function DatabaseMigrationPanel({
           <div className="workspace-card-body flex flex-col gap-4">
             {plan.maxBytes !== undefined && (
               <p className="text-xs text-muted-foreground">
-                {translate("Migration limit: {0}", [formatMigrationSize(plan.maxBytes, getLanguage())])}
+                {translate("Migration limit: {0}", [
+                  formatMigrationSize(plan.maxBytes, getLanguage()),
+                ])}
               </p>
             )}
             {plan.sourceVersion && plan.targetVersion && (
@@ -705,7 +767,10 @@ export function DatabaseMigrationPanel({
                   <p className="text-xs text-muted-foreground">
                     {translate("Data read: {0} of {1}", [
                       formatMigrationSize(status.bytesRead, getLanguage()),
-                      formatMigrationSize(plan?.maxBytes ?? MAX_MIGRATION_BYTES, getLanguage()),
+                      formatMigrationSize(
+                        plan?.maxBytes ?? MAX_MIGRATION_BYTES,
+                        getLanguage(),
+                      ),
                     ])}
                   </p>
                 )}

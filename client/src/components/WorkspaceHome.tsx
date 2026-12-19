@@ -7,7 +7,9 @@ import {
   Files,
   ShieldCheck,
   SquareTerminal,
+  TableProperties,
 } from "lucide-react";
+import { dbfEditAvailable } from "@/lib/desktopBridge";
 import { translate } from "@/i18n";
 import {
   followWorkspaceLink,
@@ -70,6 +72,12 @@ const tools = [
     title: "Data tools",
     description: "Inspect files, compare databases and export exact values.",
   },
+  {
+    page: "dbf",
+    icon: TableProperties,
+    title: "DBF editor",
+    description: "Fix values, add and delete records right in a .dbf file.",
+  },
 ] as const;
 export function WorkspaceHome({
   locked,
@@ -122,7 +130,7 @@ export function WorkspaceHome({
       </div>
       <h3 className="workspace-home-group">{translate("Tools")}</h3>
       <div className="workspace-tools">
-        {tools.map(({ page, icon: Icon, title, description }) => (
+        {tools.filter(({ page }) => page !== "dbf" || dbfEditAvailable()).map(({ page, icon: Icon, title, description }) => (
           <a
             key={page}
             href={workspaceHref(page)}

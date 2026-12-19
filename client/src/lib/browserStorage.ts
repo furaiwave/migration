@@ -1,7 +1,7 @@
 /**
  * App data in the browser's own stores. Only display preferences stay (language, theme, layout,
- * last chosen DBMS), plus connection profiles the user saved on purpose (never with passwords)
- * until "Clear data". Everything else is removed: what older versions kept (sessions, uploaded
+ * last chosen DBMS), plus connection profiles the user saved on purpose (never with passwords) and
+ * ER diagram layouts (hashed table ids and coordinates, no names) until "Clear data". Everything else is removed: what older versions kept (sessions, uploaded
  * files, drafts in IndexedDB) and anything that may have been cached.
  */
 
@@ -13,6 +13,8 @@ const PREFERENCES = new Set([
   "dbf-inspector:sidebar",
 ]);
 const PROFILES = "data-migrator:sql-connections";
+/** Remembered ER diagram layouts: a hash of where the database is, holding hashed ids and points. */
+const DIAGRAM_LAYOUT = /^dbf-inspector:er-layout:[0-9a-f]{16}$/;
 /** Stores written by earlier versions, which kept sessions in the browser. */
 const LEGACY_DATABASES = ["data-migrator:active-workspaces"];
 const APP_KEY = /^(dbf-inspector|data-migrator):/;
@@ -48,7 +50,10 @@ export async function purgeBrowserData({
 }): Promise<void> {
   try {
     for (const key of appKeys(localStorage))
-      if (!PREFERENCES.has(key) && !(keepProfiles && key === PROFILES))
+      if (
+        !PREFERENCES.has(key) &&
+        !(keepProfiles && (key === PROFILES || DIAGRAM_LAYOUT.test(key)))
+      )
         localStorage.removeItem(key);
   } catch {
     /* Storage blocked: nothing could have been saved there either. */

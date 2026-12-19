@@ -1,4 +1,10 @@
-export type Engine = 'mysql' | 'mongo' | 'postgres' | 'mssql' | 'redis';
+export type Engine =
+  | 'mysql'
+  | 'mongo'
+  | 'postgres'
+  | 'mssql'
+  | 'redis'
+  | 'sqlite';
 export type MigrationMode = 'transfer' | 'upgrade';
 export interface ServerVersion {
   family: Engine | 'mariadb';
@@ -12,6 +18,8 @@ export interface MigrationConnection {
   password?: string;
   database: string;
   uri?: string;
+  /** SQLite: token from the desktop app's file dialog. */
+  file?: string;
   encrypt?: boolean;
   trustServerCertificate?: boolean;
 }

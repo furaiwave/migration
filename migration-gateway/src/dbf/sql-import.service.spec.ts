@@ -1,3 +1,8 @@
+import { DatabaseSync } from 'node:sqlite';
+import { existsSync, mkdtempSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import { setSqliteFiles } from '../sqlite-files';
 import {
   SqlImportService,
   nativeType,
@@ -129,6 +134,20 @@ async function finished(
   throw new Error('Job did not finish');
 }
 describe('native SQL imports', () => {
+  test('postgres replace never runs SQL Server statements', async () => {
+    const { service, statements } = setup();
+    const { jobId } = await service.startImport(
+      session,
+      [],
+      options,
+      'postgres',
+      input,
+    );
+    await finished(service, 'postgres', jobId);
+    expect(statements.some((s) => s.sql.includes('sys.foreign_keys'))).toBe(
+      false,
+    );
+  });
   test.each(['postgres', 'mssql'] as const)(
     '%s preserves exact decimals and commits only after verification',
     async (dialect) => {
@@ -430,3 +449,291 @@ test.each(['postgres', 'mssql'] as const)(
     expect(db.close).toHaveBeenCalledTimes(1);
   },
 );
+
+describe('DBF import into a SQLite file', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dbf-sqlite-'));
+  const grants = new Map<string, { path: string; create: boolean }>();
+  let next = 0;
+  const grant = (name: string, create: boolean) => {
+    const token = 'sqlite-' + (++next).toString(16).padStart(32, '0');
+    grants.set(token, { path: join(dir, name), create });
+    return token;
+  };
+  const sqlite = (file: string) => ({
+    ...input,
+    host: '',
+    user: '',
+    database: '',
+    file,
+  });
+  const col = (
+    name: string,
+    kind: DocumentColumn['kind'],
+    type: string,
+    extra: Partial<DocumentColumn> = {},
+  ): DocumentColumn => ({
+    name,
+    kind,
+    key: null,
+    excluded: false,
+    nullable: true,
+    field: {
+      name: name.toUpperCase(),
+      type,
+      length: 10,
+      decimalCount: type === 'N' ? 2 : 0,
+    } as DocumentColumn['field'],
+    ...extra,
+  });
+  function tableOf(
+    name: string,
+    columns: DocumentColumn[],
+    live: (string | null)[][],
+    deleted: (string | null)[][] = [],
+  ): DocumentTable {
+    return {
+      ...table(),
+      fileName: toFileName(name.toUpperCase() + '.DBF'),
+      name,
+      deletedName: deleted.length ? name + '_deleted' : null,
+      rowCount: live.length,
+      deletedCount: deleted.length,
+      columns,
+      dbfFieldNames: columns.map((c) => c.field.name),
+      records: function* (set) {
+        const rows = set === 'deleted' ? deleted : live;
+        for (const [i, values] of rows.entries())
+          yield { recno: i + 1 + (set === 'deleted' ? 100 : 0), values };
+      },
+    };
+  }
+  const customers = tableOf(
+    'customers',
+    [
+      col('id', 'int32', 'I', { key: 'PRI', nullable: false }),
+      col('name', 'text', 'C'),
+      col('notes', 'memoText', 'M'),
+      col('active', 'bool', 'L'),
+      col('photo', 'memoBinary', 'G'),
+    ],
+    [
+      ['1', 'Ӂ Ꙁ ✓', 'line one\r\nline two', '1', '00ff'],
+      ['2', '', null, '0', null],
+    ],
+  );
+  const orders = tableOf(
+    'orders',
+    [
+      col('id', 'int32', 'I', { key: 'PRI', nullable: false }),
+      col('customer', 'int32', 'I'),
+      col('total', 'currency', 'Y'),
+      col('amount', 'number', 'N'),
+      col('ratio', 'number', 'F'),
+      col('placed', 'date', 'D'),
+      col('stamp', 'datetime', 'T'),
+    ],
+    [
+      [
+        '10',
+        '2',
+        '922337203685477.5807',
+        '12345678901234567890.12',
+        '0.5',
+        '2024-02-29',
+        '2024-02-29T23:59:59.999',
+      ],
+    ],
+    [['11', '1', '-0.0001', '1.00', null, null, null]],
+  );
+  function setupSqlite(child = orders) {
+    const source: DocumentSource = {
+      tables: [child, customers],
+      links: [
+        {
+          child: { table: child, column: 'customer' },
+          parent: { table: customers, column: 'id' },
+        },
+      ],
+      foreignKeys: [],
+      quality: [],
+      warnings: [],
+    };
+    const exporter = new MysqlExportService();
+    jest.spyOn(exporter, 'documentSource').mockReturnValue(source);
+    return new SqlImportService(exporter);
+  }
+  beforeEach(() =>
+    setSqliteFiles({ resolve: (token) => grants.get(token) ?? null }),
+  );
+  afterEach(() => setSqliteFiles(null));
+
+  test('creates the tables in a new file with exact values and inline foreign keys', async () => {
+    const service = setupSqlite();
+    const token = grant('import.sqlite', true);
+    const keep = { ...options, keepDeleted: true };
+    const status = await finished(
+      service,
+      'sqlite',
+      (await service.startImport(session, [], keep, 'sqlite', sqlite(token)))
+        .jobId,
+    );
+    expect(status.error).toBeUndefined();
+    expect(status.state).toBe('done');
+    expect(status.result?.foreignKeysCreated).toBe(1);
+    expect(status.result?.serverVersion).toMatch(/^SQLite 3\./);
+    expect(status.database).toBe('import.sqlite');
+    const db = new DatabaseSync(join(dir, 'import.sqlite'));
+    const rows = (sql: string) =>
+      db
+        .prepare(sql)
+        .all()
+        .map((r) => ({ ...r }));
+    expect(
+      rows(
+        "SELECT id, name, notes, active, nullif(hex(photo), '') AS photo FROM customers ORDER BY id",
+      ),
+    ).toEqual([
+      {
+        id: 1,
+        name: 'Ӂ Ꙁ ✓',
+        notes: 'line one\r\nline two',
+        active: 1,
+        photo: '00FF',
+      },
+      { id: 2, name: '', notes: null, active: 0, photo: null },
+    ]);
+    expect(
+      rows(
+        'SELECT total, amount, ratio, placed, stamp, typeof(total) AS t, typeof(amount) AS a FROM orders',
+      ),
+    ).toEqual([
+      {
+        total: '922337203685477.5807',
+        amount: '12345678901234567890.12',
+        ratio: 0.5,
+        placed: '2024-02-29',
+        stamp: '2024-02-29T23:59:59.999',
+        t: 'text',
+        a: 'text',
+      },
+    ]);
+    expect(rows('SELECT _dbf_recno, id, total FROM orders_deleted')).toEqual([
+      { _dbf_recno: 101, id: 11, total: '-0.0001' },
+    ]);
+    expect(
+      rows(
+        'SELECT "table", "from", "to" FROM pragma_foreign_key_list(\'orders\')',
+      ),
+    ).toEqual([{ table: 'customers', from: 'customer', to: 'id' }]);
+    db.close();
+  });
+
+  test('a foreign key violation rolls the whole import back', async () => {
+    const token = grant('orphan.sqlite', true);
+    const orphan = tableOf('orders', orders.columns as DocumentColumn[], [
+      ['10', '99', null, null, null, null, null],
+    ]);
+    const service = setupSqlite(orphan);
+    const status = await finished(
+      service,
+      'sqlite',
+      (await service.startImport(session, [], options, 'sqlite', sqlite(token)))
+        .jobId,
+    );
+    expect(status.state).toBe('failed');
+    expect(status.error).toContain('All import changes were rolled back');
+    const db = new DatabaseSync(join(dir, 'orphan.sqlite'));
+    expect(
+      db
+        .prepare("SELECT count(*) AS n FROM sqlite_schema WHERE type = 'table'")
+        .get(),
+    ).toEqual({ n: 0 });
+    db.close();
+  });
+
+  test('an existing file must exist; the browser never reaches SQLite', async () => {
+    const service = setupSqlite();
+    const missing = grant('missing.sqlite', false);
+    await expect(
+      service.startImport(session, [], options, 'sqlite', sqlite(missing)),
+    ).rejects.toThrow('The SQLite file is missing: missing.sqlite');
+    expect(existsSync(join(dir, 'missing.sqlite'))).toBe(false);
+    setSqliteFiles(null);
+    await expect(
+      service.testConnection('sqlite', sqlite(missing)),
+    ).rejects.toThrow('SQLite files are available in the desktop app');
+  });
+
+  test('replace never removes rows from tables outside the import', async () => {
+    const service = setupSqlite();
+    const token = grant('cascade.sqlite', true);
+    const db = new DatabaseSync(join(dir, 'cascade.sqlite'));
+    db.exec(
+      'CREATE TABLE customers (id INTEGER PRIMARY KEY); INSERT INTO customers VALUES (1);' +
+        'CREATE TABLE notes (customer INTEGER REFERENCES customers(id) ON DELETE CASCADE); INSERT INTO notes VALUES (1);',
+    );
+    db.close();
+    const status = await finished(
+      service,
+      'sqlite',
+      (await service.startImport(session, [], options, 'sqlite', sqlite(token)))
+        .jobId,
+    );
+    expect(status.state).toBe('failed');
+    expect(status.error).toContain('All import changes were rolled back');
+    const after = new DatabaseSync(join(dir, 'cascade.sqlite'));
+    expect(after.prepare('SELECT count(*) AS n FROM notes').get()).toEqual({
+      n: 1,
+    });
+    after.close();
+  });
+
+  test('a large import lets the event loop run (the gateway shares the desktop main process)', async () => {
+    const big = tableOf(
+      'big',
+      [col('id', 'int32', 'I')],
+      Array.from({ length: 60000 }, (_, i) => [String(i)]),
+    );
+    const exporter = new MysqlExportService();
+    jest.spyOn(exporter, 'documentSource').mockReturnValue({
+      tables: [big],
+      links: [],
+      foreignKeys: [],
+      quality: [],
+      warnings: [],
+    });
+    const service = new SqlImportService(exporter);
+    let ticks = 0;
+    const timer = setInterval(() => ticks++, 1);
+    const { jobId } = await service.startImport(
+      session,
+      [],
+      options,
+      'sqlite',
+      sqlite(grant('big.sqlite', true)),
+    );
+    const status = await finished(service, 'sqlite', jobId);
+    clearInterval(timer);
+    expect(status.state).toBe('done');
+    expect(ticks).toBeGreaterThan(0);
+  });
+
+  test('maps DBF kinds to SQLite storage classes, decimals as TEXT', () => {
+    expect(customers.columns.map((c) => nativeType(c, 'sqlite'))).toEqual([
+      'INTEGER',
+      'TEXT',
+      'TEXT',
+      'INTEGER',
+      'BLOB',
+    ]);
+    expect(orders.columns.map((c) => nativeType(c, 'sqlite'))).toEqual([
+      'INTEGER',
+      'INTEGER',
+      'TEXT',
+      'TEXT',
+      'REAL',
+      'TEXT',
+      'TEXT',
+    ]);
+  });
+});

@@ -19,9 +19,17 @@ const schema = {engine:'postgres',database:'editor_test',elapsedMs:3,truncated:f
  {schema:'public',name:'users',kind:'table',columns:[{name:'id',dataType:'bigint',nullable:false,ordinal:1},{name:'name',dataType:'text',nullable:true,ordinal:2},{name:'email',dataType:'text',nullable:true,ordinal:3}]},
  {schema:'public',name:'events',kind:'table',columns:columnNames.map((name,i)=>({name,dataType:i===0?'bigint':'text',nullable:i>0,ordinal:i+1}))}
 ]};
+const sqliteToken='sqlite-'+'c'.repeat(32);
+const sqliteSchema={engine:'sqlite',database:'main',elapsedMs:1,truncated:false,objects:[
+ {schema:'main',name:'items',kind:'table',columns:[{name:'id',dataType:'INTEGER',nullable:true,ordinal:1},{name:'label',dataType:'',nullable:true,ordinal:2}]}
+]};
+const desktopBridge="window.dataMigratorDesktop={updates:{get:async()=>({status:'unsupported',current:'0.1.8'}),check:async()=>({status:'unsupported',current:'0.1.8'}),download:async()=>({status:'unsupported',current:'0.1.8'}),install:async()=>({status:'unsupported',current:'0.1.8'}),onChange:()=>()=>{}},files:{openSqlite:async()=>({token:'"+sqliteToken+"',name:'shop.db'}),createSqlite:async()=>null}};";
 const pgPlan=JSON.stringify([{Plan:{'Node Type':'Seq Scan','Relation Name':'users',Schema:'public',Alias:'users','Total Cost':12.5,'Plan Rows':2,Filter:'(id > 0)'}}]);
+const eq=(actual,expected,message)=>assert.deepEqual(JSON.parse(JSON.stringify(actual)),expected,message);
 const set=(names,rows,affected=null)=>({columns:names.map(name=>({name,dataType:'text'})),rows,affectedRows:affected,rowCount:rows.length,truncated:false,clipped:false});
 function report(sql) {
+ const readOnly='SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY;\n';
+ if(sql.startsWith(readOnly)){const inner=report(sql.slice(readOnly.length));return {...inner,sets:[{columns:[],rows:[],affectedRows:null,rowCount:0,truncated:false,clipped:false},...inner.sets]};}
  if(sql.startsWith('EXPLAIN (FORMAT JSON) '))return {connector:'rust',elapsedMs:1,truncated:false,error:null,sets:[set(['QUERY PLAN'],[[pgPlan]])]};
  if(sql.includes('pg_index'))return {connector:'rust',elapsedMs:1,truncated:false,error:null,sets:[set(['attname'],[['id']])]};
  if(sql.startsWith('BEGIN;'))return {connector:'rust',elapsedMs:1,truncated:false,error:null,sets:[{columns:[],rows:[],affectedRows:null,rowCount:0,truncated:false,clipped:false},{columns:[],rows:[],affectedRows:'1',rowCount:0,truncated:false,clipped:false},{columns:[],rows:[],affectedRows:null,rowCount:0,truncated:false,clipped:false}]};
@@ -74,7 +82,7 @@ async function main() {
         const pathname=new URL(request.url).pathname;
         const body=request.postData?JSON.parse(request.postData):null;
         if(request.method!=='OPTIONS')nativeRequests.push({pathname,body});
-        const data=request.method==='OPTIONS'?{}:pathname.endsWith('/inspect')?schema:
+        const data=request.method==='OPTIONS'?{}:pathname.endsWith('/inspect')?(body?.engine==='sqlite'?sqliteSchema:schema):
           pathname.endsWith('/catalog')?{serverVersion:'test',databases:['editor_test'],connector:'rust',elapsedMs:2}:report(body?.sql??'');
         const fulfill=()=>send('Fetch.fulfillRequest',{requestId,responseCode:200,responseHeaders:[
           {name:'Content-Type',value:'application/json'},
@@ -121,6 +129,7 @@ async function main() {
     assert.equal(await evaluate("document.querySelector('.sql-connection-status').textContent.includes('Not connected')"),true);
     await evaluate("document.querySelector('.sql-connection-status').click()");
     await waitFor("!!document.querySelector('.sql-connection-dialog[open]')");
+    assert.equal(await evaluate("Array.from(document.querySelectorAll('.sql-engine-choice label')).some(l=>l.textContent.includes('SQLite'))"),false,'a browser offers no SQLite files');
     const fill=async(label,value)=>evaluate("(()=>{const label=Array.from(document.querySelectorAll('.sql-connection-form label')).find(label=>label.firstChild.textContent==="+JSON.stringify(label)+");const input=label.querySelector('input');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,"+JSON.stringify(value)+");input.dispatchEvent(new Event('input',{bubbles:true}));})()");
     await fill('User','test');await fill('Password','editor-password-secret');await fill('Database name','editor_test');
     await evaluate("document.querySelector('.sql-connect-actions [aria-label=\"Save connection\"]').click()");
@@ -194,6 +203,8 @@ async function main() {
     for(let i=0;i<20 && await evaluate(chosen)!=='sel';i++)await key('ArrowDown','ArrowDown',40);
     await waitFor("document.querySelector('.cm-snippet-info pre')?.textContent === 'SELECT *\\nFROM table\\nWHERE condition;'");
     await captureUI('sql-editor-snippets',1440,1000);
+    // CodeMirror ignores an accept key right after the list changes (interactionDelay, 75 ms).
+    await sleep(150);
     await key('Tab','Tab',9);
     await waitFor("document.querySelector('.cm-content').innerText.endsWith('SELECT *\\nFROM table\\nWHERE condition;')");
     await key('Tab','Tab',9);
@@ -315,6 +326,65 @@ async function main() {
     await evaluate(button('Format')+".click()");
     await waitFor("document.querySelector('.cm-content').innerText.includes('SELECT') && document.querySelector('.cm-content').innerText.includes('WHERE')");
     assert.match(await evaluate("document.querySelector('.cm-content').innerText"),/^SELECT\s+id,\s+name\s+FROM\s+users\s+WHERE\s+id = 1$/);
+    // Statements that are hard to undo ask first; cancelling sends nothing.
+    const lastSql = () => nativeRequests.filter(r=>r.pathname.endsWith('/query')).at(-1).body.sql;
+    await evaluate("window.__confirms=[];window.__answer=false;window.confirm=(text)=>{window.__confirms.push(text);return window.__answer;}");
+    await setSql('DELETE FROM users;');
+    count=queryCount();await key('Enter','Enter',13,2);await sleep(300);
+    assert.equal(queryCount(),count,'a cancelled DELETE without WHERE is not sent');
+    assert.match(await evaluate("window.__confirms.at(-1)"),/Statement 1 deletes every row: DELETE without WHERE\n   DELETE FROM users;?/);
+    await evaluate("window.__answer=true");
+    await key('Enter','Enter',13,2);
+    for(let i=0;queryCount()===count && i<100;i++)await sleep(30);
+    assert.equal(lastSql(),'DELETE FROM users;');
+    await waitFor("!document.querySelector('.sql-query-toolbar button').disabled");
+    await setSql('DELETE FROM users WHERE id = 1;');
+    const asked=await evaluate("window.__confirms.length");
+    count=queryCount();await key('Enter','Enter',13,2);
+    for(let i=0;queryCount()===count && i<100;i++)await sleep(30);
+    assert.equal(await evaluate("window.__confirms.length"),asked,'a bounded DELETE runs without asking');
+    await waitFor("!document.querySelector('.sql-query-toolbar button').disabled");
+    // Read only: writes are refused here, and PostgreSQL is told to refuse them too.
+    await evaluate("document.querySelector('.sql-read-only-toggle').click()");
+    await waitFor("document.querySelector('.sql-read-only-toggle').getAttribute('aria-pressed')==='true'");
+    await setSql('UPDATE users SET name = 1 WHERE id = 1;');
+    count=queryCount();await key('Enter','Enter',13,2);await sleep(300);
+    assert.equal(queryCount(),count,'read-only mode refuses UPDATE');
+    await waitFor("document.querySelector('.sql-messages')?.textContent.includes('Read-only connection: statement 1 changes data or structure')");
+    assert.equal(await evaluate("document.querySelector('.sql-results-panel [aria-label]') !== null"),true);
+    await setSql('SELECT * FROM users;');
+    count=queryCount();await key('Enter','Enter',13,2);
+    for(let i=0;queryCount()===count && i<100;i++)await sleep(30);
+    assert.equal(lastSql(),'SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY;\nSELECT * FROM users;');
+    await waitFor("document.querySelectorAll('.sql-result-tabs .sql-result-tab').length === 1 && document.querySelectorAll('.sql-grid-row').length === 2");
+    assert.equal(await evaluate("Array.from(document.querySelectorAll('.sql-results button')).find(b=>b.textContent.includes('Edit data')).disabled"),true,'no editing on a read-only connection');
+    await evaluate("document.querySelector('.sql-read-only-toggle').click()");
+    await waitFor("document.querySelector('.sql-read-only-toggle').getAttribute('aria-pressed')==='false'");
+    // The tree's context menu writes SQL into new tabs.
+    await evaluate("(()=>{if(!document.querySelector('.sql-object-tree [data-kind=table][data-name=users]'))document.querySelector('.sql-object-tree [data-kind=schema][data-name=public]').click();})()");
+    await waitFor("!!document.querySelector('.sql-object-tree [data-kind=table][data-name=users]')");
+    const openMenu = "document.querySelector('.sql-object-tree [data-kind=table][data-name=users]').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:200,clientY:300}))";
+    const menuItem = label => "Array.from(document.querySelectorAll('.sql-tree-menu [role=menuitem]')).find(b=>b.textContent.trim()==="+JSON.stringify(label)+")";
+    await evaluate(openMenu);
+    await waitFor("!!document.querySelector('.sql-tree-menu') && document.activeElement?.getAttribute('role')==='menuitem'");
+    await captureUI('sql-editor-tree-menu',1440,1000);
+    eq(await evaluate("Array.from(document.querySelectorAll('.sql-tree-menu [role=menuitem]')).map(b=>b.textContent.trim())"),
+      ['Browse rows','Count rows','Show DDL','Generate SELECT','Generate INSERT','Generate UPDATE','Insert name','Copy name']);
+    await key('Escape','Escape',27);
+    await waitFor("!document.querySelector('.sql-tree-menu')");
+    await evaluate(openMenu);await waitFor("!!document.querySelector('.sql-tree-menu')");
+    await evaluate(menuItem('Generate INSERT')+".click()");
+    await waitFor("document.querySelector('.cm-content').innerText.startsWith('INSERT INTO \"public\".\"users\" (\"id\", \"name\", \"email\")')");
+    assert.equal(await evaluate("document.querySelector('.sql-tab-bar [aria-selected=true]').textContent.trim()"),'INSERT · users');
+    await evaluate(openMenu);await waitFor("!!document.querySelector('.sql-tree-menu')");
+    await evaluate(menuItem('Show DDL')+".click()");
+    await waitFor("document.querySelector('.cm-content').innerText.includes('CREATE TABLE \"public\".\"users\"') && document.querySelector('.cm-content').innerText.includes('PRIMARY KEY')===false");
+    await evaluate(openMenu);await waitFor("!!document.querySelector('.sql-tree-menu')");
+    count=queryCount();
+    await evaluate(menuItem('Count rows')+".click()");
+    for(let i=0;queryCount()===count && i<100;i++)await sleep(30);
+    assert.equal(lastSql(),'SELECT count(*) AS total\nFROM "public"."users";');
+    await waitFor("!document.querySelector('.sql-query-toolbar button').disabled");
     await evaluate("Array.from(document.querySelectorAll('.sql-schema-heading button')).find(button=>button.textContent.includes('History')).click()");
     await waitFor("document.querySelectorAll('.sql-history>button').length > 0");
     const sourcePill = async (label) => evaluate("Array.from(document.querySelectorAll('.sql-source-tabs button')).find(b=>b.textContent.trim()==="+JSON.stringify(label)+").click()");
@@ -453,8 +523,28 @@ async function main() {
     assert.equal(await evaluate("document.querySelector('.sql-workspace-heading p')?.textContent==='mysql.sql'"),false,'F5 forgets the dump');
     assert.equal(await evaluate("!!document.querySelector('.sql-grid-row [role=gridcell]')"),false,'F5 keeps no SQL results');
     assert.equal(queryCount(), beforeDumpQueries, 'offline dump queries and F5 send no SQL to a server');
+    // The desktop app hands the page a token for a chosen file, never a path.
+    await send('Page.addScriptToEvaluateOnNewDocument',{source:desktopBridge});
+    await send('Page.reload',{ignoreCache:true});
+    await waitFor("!!document.querySelector('.cm-content') && !!window.dataMigratorDesktop");
+    await evaluate("document.querySelector('.sql-connection-status').click()");
+    await waitFor("!!document.querySelector('.sql-connection-dialog[open]')");
+    await evaluate("Array.from(document.querySelectorAll('.sql-engine-choice label')).find(l=>l.textContent.includes('SQLite')).querySelector('input').click()");
+    await waitFor("!!document.querySelector('.sql-sqlite-file')");
+    assert.equal(await evaluate("Array.from(document.querySelectorAll('.sql-connection-form label')).some(l=>['Host','User','Password'].includes(l.firstChild.textContent))"),false,'a file needs no server fields');
+    assert.equal(await evaluate("document.querySelector('.sql-connect-actions [type=submit]').disabled"),true,'nothing to connect to before a file is chosen');
+    await evaluate("document.querySelector('.sql-sqlite-file button').click()");
+    await waitFor("document.querySelector('.sql-sqlite-file input').value==='shop.db'");
+    const inspectCount=nativeRequests.filter(r=>r.pathname.endsWith('/inspect')).length;
+    await evaluate("document.querySelector('.sql-connection-form form').requestSubmit()");
+    await waitFor("document.querySelector('.sql-connection-status').textContent.includes('SQLite · shop.db') && !!document.querySelector('.sql-object-tree [role=tree]')");
+    eq(nativeRequests.filter(r=>r.pathname.endsWith('/inspect')).slice(inspectCount).map(r=>r.body),[{engine:'sqlite',file:sqliteToken}],'only the token reaches the gateway');
+    await evaluate("document.querySelector('.sql-object-tree [data-kind=schema][data-name=main]')?.click()");
+    await waitFor("!!document.querySelector('.sql-object-tree [data-kind=table][data-name=items]')");
+    await runSql('SELECT * FROM items;');
+    eq(nativeRequests.filter(r=>r.pathname.endsWith('/query')).at(-1).body.connection,{engine:'sqlite',file:sqliteToken});
     assert.deepEqual(errors,[]);
-    console.log('PASS: F5 starts clean; typing suggestions with snippets, typed columns and argument hints; statement-at-cursor and script runs, table editing with keyed UPDATEs, EXPLAIN plans and formatting without repeating SQL; SQL editor connection and credential privacy; Ctrl+Enter selection, tab state, completion, 5000x16 results with '+rendered+' rendered cells, virtual scrolling, exact exports, Unicode, errors, cancellation, files, live tree browsing and offline PostgreSQL, SQLite and MySQL dump queries.');
+    console.log('PASS: SQLite files through the desktop bridge (token only); F5 starts clean; confirmation before hard-to-undo statements, read-only mode, tree context menu; typing suggestions with snippets, typed columns and argument hints; statement-at-cursor and script runs, table editing with keyed UPDATEs, EXPLAIN plans and formatting without repeating SQL; SQL editor connection and credential privacy; Ctrl+Enter selection, tab state, completion, 5000x16 results with '+rendered+' rendered cells, virtual scrolling, exact exports, Unicode, errors, cancellation, files, live tree browsing and offline PostgreSQL, SQLite and MySQL dump queries.');
 
   } finally {
     for(const timer of delayed)clearTimeout(timer);

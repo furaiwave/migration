@@ -149,7 +149,7 @@ async function main() {
     await change('.graphql-toolbar input','Session');await click('.graphql-editor button','Format');
     assert.equal(await evaluate("document.querySelector('#graphql-document').value.includes('  databaseConnection')"),true);
     await evaluate("document.querySelector('#graphql-document').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',ctrlKey:true,bubbles:true,cancelable:true}))");
-    await waitFor("document.querySelector('.graphql-output pre').textContent.includes('8.0-browser')");
+    await waitFor("document.querySelector('.graphql-output pre')?.textContent.includes('8.0-browser')");
     assert.equal(graphqlCalls.length,1);assert.equal(graphqlCalls[0].operationName,'Session');assert.equal(graphqlCalls[0].variables.connection.password,'browser-gql-secret');
     await go('home');await go('graphql');
     assert.equal(await evaluate("JSON.parse(document.querySelector('#graphql-variables').value).connection.password"),'browser-gql-secret');
@@ -163,21 +163,21 @@ async function main() {
     await waitFor("!!document.querySelector('.graphql-output [role=alert]')");
     assert.equal(graphqlCalls.length,1,'invalid JSON cannot execute');
     await change('#graphql-variables','{}');responseMode='partial';await click('.graphql-editor button','Send request');
-    await waitFor("document.querySelector('.graphql-output pre').textContent.includes('Connection rejected')");
+    await waitFor("document.querySelector('.graphql-output pre')?.textContent.includes('Connection rejected')");
     assert.equal(await evaluate("document.querySelector('.graphql-output pre').textContent.includes('databaseConnection')"),true);
     responseMode='bad';await click('.graphql-editor button','Send request');
-    await waitFor("document.querySelector('.graphql-response-meta').textContent.includes('HTTP 400')");
+    await waitFor("document.querySelector('.graphql-response-meta')?.textContent.includes('HTTP 400')");
     assert.equal(await evaluate("document.querySelector('.graphql-output pre').textContent.includes('Unknown field')"),true);
     await click('.graphql-examples button','Load schema');
-    await waitFor("document.querySelector('.graphql-output pre').textContent.includes('type Query')");
+    await waitFor("document.querySelector('.graphql-output pre')?.textContent.includes('type Query')");
     await reload("!!document.querySelector('#graphql-document')");
     assert.equal(await evaluate("document.querySelector('.graphql-output')?.textContent.includes('type Query') ?? false"),false,'F5 forgets the loaded schema');
     await change('#graphql-document',query);
     responseMode='slow';await click('.graphql-editor button','Send request');
     await waitFor("Array.from(document.querySelectorAll('.graphql-editor button')).some(b=>b.textContent==='Stop')");
-    await click('.graphql-editor button','Stop');await waitFor("document.querySelector('.graphql-output').textContent.includes('Request stopped')");
+    await click('.graphql-editor button','Stop');await waitFor("document.querySelector('.graphql-output')?.textContent.includes('Request stopped')");
     responseMode='success';await click('.graphql-editor button','Send request');
-    await waitFor("document.querySelector('.graphql-output pre').textContent.includes('8.0-browser')");
+    await waitFor("document.querySelector('.graphql-output pre')?.textContent.includes('8.0-browser')");
     await held();await sleep(100);
     assert.equal(await evaluate("document.querySelector('.graphql-output pre').textContent.includes('stale-response')"),false);
     for(const width of [1440,390]){

@@ -5,6 +5,7 @@ import { LanguagePicker } from "@/components/LanguagePicker";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { SessionStatus } from "@/components/SessionStatus";
 import { ClearDataButton } from "@/components/ClearDataButton";
+import { DesktopUpdates } from "@/components/DesktopUpdates";
 import { WorkspaceNavigation } from "@/components/WorkspaceNavigation";
 import { pageLabel } from "@/lib/navigationGroups";
 import type { WorkspacePage } from "@/lib/workspaceNavigation";
@@ -106,6 +107,7 @@ export function AppSidebar({
             }}
           />
           <div className="app-sidebar-footer">
+            <DesktopUpdates />
             <SessionStatus />
             <LanguagePicker />
             <div className="app-sidebar-actions">

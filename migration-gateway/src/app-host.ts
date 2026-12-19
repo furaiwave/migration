@@ -1,6 +1,8 @@
 import * as net from 'net';
 import { startServer } from './server';
 import { clientFromDir } from './client-files';
+import type { SqliteFiles } from './sqlite-files';
+import type { DbfFiles } from './dbf-files';
 
 /**
  * Entry for the desktop app (see desktop/): the API and the built web client on one local address,
@@ -13,6 +15,11 @@ export interface AppHostOptions {
   /** Kept stable so the page's address, and with it the remembered session, survives restarts. */
   readonly preferredPort: number;
   readonly host?: string;
+  /** SQLite files picked in the desktop app's dialogs, by token. */
+  readonly sqliteFiles?: SqliteFiles;
+  /** DBF tables picked to edit in place, by token, and where they are backed up first. */
+  readonly dbfFiles?: DbfFiles;
+  readonly dbfBackupRoot?: string;
 }
 
 export interface AppHost {
@@ -50,6 +57,9 @@ export async function startApp(options: AppHostOptions): Promise<AppHost> {
     origins,
     client: clientFromDir(options.clientDir),
     logger: ['error', 'warn'],
+    sqliteFiles: options.sqliteFiles,
+    dbfFiles: options.dbfFiles,
+    dbfBackupRoot: options.dbfBackupRoot,
   });
   return { url, close: () => app.close() };
 }

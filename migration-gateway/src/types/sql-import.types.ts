@@ -3,7 +3,7 @@ import type {
   MysqlImportStatus,
   MysqlQualityIssue,
 } from './mysql-export.types';
-export type SqlDialect = 'postgres' | 'mssql';
+export type SqlDialect = 'postgres' | 'mssql' | 'sqlite';
 export interface SqlConnectionInput {
   host: string;
   port: number;
@@ -12,6 +12,8 @@ export interface SqlConnectionInput {
   database: string;
   encrypt: boolean;
   trustServerCertificate: boolean;
+  /** SQLite: the desktop app's file token (host and credentials are unused). */
+  file?: string;
 }
 export interface SqlImportOptions extends MysqlExportOptions {
   readonly writeMode: 'replace' | 'append';

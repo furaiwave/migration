@@ -336,10 +336,104 @@ async fn mssql(c: &Connection, sql: &str, out: &mut Collector) -> Result<(), Que
     }
     Ok(())
 }
+fn sqlite_error(error: &rusqlite::Error) -> QueryError {
+    use rusqlite::ErrorCode::*;
+    let Some((failure, text)) = (match error {
+        rusqlite::Error::SqliteFailure(failure, text) => {
+            Some((failure, text.as_deref().unwrap_or("")))
+        }
+        rusqlite::Error::SqlInputError { error, msg, .. } => Some((error, msg.as_str())),
+        _ => None,
+    }) else {
+        return generic(None);
+    };
+    let message = match (failure.code, failure.extended_code) {
+        (ConstraintViolation, 2067 | 1555) => "Unique constraint violation",
+        (ConstraintViolation, 787) => "Foreign key constraint violation",
+        (DatabaseBusy | DatabaseLocked, _) => crate::sqlite::BUSY_TEXT,
+        (ReadOnly, _) => crate::sqlite::READ_ONLY,
+        (OperationInterrupted, _) => "SQL execution timed out",
+        (Unknown, _) if text.contains("syntax error") || text.contains("incomplete input") => {
+            "SQL syntax error"
+        }
+        _ => FAILED,
+    };
+    QueryError {
+        message,
+        code: Some(failure.extended_code.to_string()),
+        position: None,
+    }
+}
+fn sqlite_value(value: rusqlite::types::ValueRef<'_>) -> Option<String> {
+    use rusqlite::types::ValueRef;
+    match value {
+        ValueRef::Null => None,
+        ValueRef::Integer(v) => Some(v.to_string()),
+        ValueRef::Real(v) => Some(v.to_string()),
+        ValueRef::Text(v) => Some(String::from_utf8_lossy(v).into_owned()),
+        ValueRef::Blob(v) => Some(hex(v)),
+    }
+}
+/// Runs each statement of the script in turn on a file opened in place; blocking, so off the runtime.
+fn sqlite(
+    c: &Connection,
+    sql: &str,
+    out: &mut Collector,
+    deadline: Instant,
+) -> Result<(), QueryError> {
+    use rusqlite::fallible_iterator::FallibleIterator;
+    let fail = |message: &'static str| QueryError {
+        message,
+        code: None,
+        position: None,
+    };
+    let db = crate::sqlite::open(c).map_err(fail)?;
+    db.progress_handler(10_000, Some(move || Instant::now() >= deadline));
+    let mut batch = rusqlite::Batch::new(&db, sql);
+    while let Some(mut statement) = batch.next().map_err(|e| sqlite_error(&e))? {
+        if c.read_only && !statement.readonly() {
+            return Err(fail(crate::sqlite::READ_ONLY));
+        }
+        let columns: Vec<(String, String)> = statement
+            .columns()
+            .iter()
+            .map(|column| {
+                (
+                    column.name().to_owned(),
+                    column.decl_type().unwrap_or("").to_owned(),
+                )
+            })
+            .collect();
+        if columns.is_empty() {
+            statement.raw_execute().map_err(|e| sqlite_error(&e))?;
+            out.begin([]);
+            out.completed(Some(db.changes()));
+            continue;
+        }
+        out.begin(columns.clone());
+        let width = columns.len();
+        let mut rows = statement.raw_query();
+        while let Some(row) = rows.next().map_err(|e| sqlite_error(&e))? {
+            if out.wants_row() {
+                out.row((0..width).map(|i| row.get_ref(i).ok().and_then(sqlite_value)));
+            }
+        }
+    }
+    if out.report.sets.is_empty() {
+        out.begin([]);
+    }
+    Ok(())
+}
 pub async fn execute(c: Connection, sql: String, max_rows: usize) -> Result<Report, &'static str> {
     c.validate()?;
-    if !matches!(c.engine, Engine::Mysql | Engine::Postgres | Engine::Mssql) {
-        return Err("The SQL editor supports PostgreSQL, MySQL and SQL Server");
+    if !matches!(
+        c.engine,
+        Engine::Mysql | Engine::Postgres | Engine::Mssql | Engine::Sqlite
+    ) {
+        return Err("The SQL editor supports PostgreSQL, MySQL, SQL Server and SQLite");
+    }
+    if c.engine == Engine::Sqlite {
+        return sqlite_execute(c, sql, max_rows).await;
     }
     if c.database.trim().is_empty() {
         return Err("Choose a database before running SQL");
@@ -370,6 +464,37 @@ pub async fn execute(c: Connection, sql: String, max_rows: usize) -> Result<Repo
             position: None,
         }),
     };
+    out.report.elapsed_ms = started.elapsed().as_millis() as u64;
+    Ok(out.report)
+}
+async fn sqlite_execute(
+    c: Connection,
+    sql: String,
+    max_rows: usize,
+) -> Result<Report, &'static str> {
+    if sql.trim().is_empty() || sql.len() > 196_608 || sql.contains('\0') {
+        return Err("SQL must contain between 1 and 196608 bytes");
+    }
+    if !(1..=5000).contains(&max_rows) {
+        return Err("The result row limit must be between 1 and 5000");
+    }
+    // A missing or unreadable file is a connection problem, not a statement error.
+    {
+        let probe = c.clone();
+        tokio::task::spawn_blocking(move || crate::sqlite::open(&probe).map(drop))
+            .await
+            .map_err(|_| FAILED)??;
+    }
+    let started = Instant::now();
+    let deadline = started + Duration::from_secs(30);
+    let (mut out, result) = tokio::task::spawn_blocking(move || {
+        let mut out = Collector::new(max_rows);
+        let result = sqlite(&c, &sql, &mut out, deadline);
+        (out, result)
+    })
+    .await
+    .map_err(|_| FAILED)?;
+    out.report.error = result.err();
     out.report.elapsed_ms = started.elapsed().as_millis() as u64;
     Ok(out.report)
 }

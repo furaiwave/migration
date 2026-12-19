@@ -1,7 +1,7 @@
 {
   "name": "client",
   "private": true,
-  "version": "0.1.7",
+  "version": "0.1.9",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -27,7 +27,11 @@
     "test:session": "node --test scripts/test-session-state.cjs",
     "test:graphql": "node --test scripts/test-graphql-workspace.cjs",
     "test:session:browser": "npm run build && node scripts/smoke-session-graphql.cjs",
-    "test:tools:browser": "npm run build && node scripts/smoke-data-tools.cjs"
+    "test:tools:browser": "npm run build && node scripts/smoke-data-tools.cjs",
+    "test:desktop:browser": "npm run build && node scripts/smoke-desktop-updates.cjs",
+    "test:theme": "node --test scripts/test-theme.cjs",
+    "test:er": "node --test scripts/test-er-diagram.cjs",
+    "test:er:browser": "npm run build && node scripts/smoke-er-diagram.cjs"
   },
   "dependencies": {
     "@base-ui/react": "^1.6.0",
@@ -39,13 +43,16 @@
     "@codemirror/view": "^6.43.15",
     "@electric-sql/pglite": "0.5.17",
     "@fontsource-variable/jetbrains-mono": "^5.2.8",
+    "@fontsource-variable/tektur": "^5.3.1",
     "@lezer/highlight": "^1.2.5",
     "@phosphor-icons/react": "^2.1.10",
     "@reduxjs/toolkit": "^2.15.0",
     "@tailwindcss/vite": "^4.3.2",
+    "@xyflow/react": "^13.1.0",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "codemirror": "^6.0.2",
+    "elkjs": "^0.12.2",
     "graphql": "^16.11.0",
     "lucide-react": "^1.27.0",
     "react": "^19.2.7",

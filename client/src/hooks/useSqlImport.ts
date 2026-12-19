@@ -1,4 +1,4 @@
-import { trackStartedFileImport } from '@/lib/fileImportJobs';
+import { trackStartedFileImport } from "@/lib/fileImportJobs";
 import { apiRequest } from "@/client/client";
 import type {
   SqlDialect,
@@ -6,9 +6,23 @@ import type {
   SqlImportOptions,
 } from "@/api/api.types";
 import { useApiMutation } from "./useApiMutation";
+/** A SQLite file is named only by its token; server connections go as entered. */
+const connectionOf = (dialect: SqlDialect, connection: SqlConnectionInput) => {
+  if (dialect === "sqlite") return { file: connection.file ?? "" };
+  const { file, fileName, ...server } = connection;
+  void file;
+  void fileName;
+  return server;
+};
 const test = (input: { dialect: SqlDialect; connection: SqlConnectionInput }) =>
   apiRequest("POST /dbf/native/test-connection", {
-    body: { engine: input.dialect, ...input.connection },
+    body:
+      input.dialect === "sqlite"
+        ? { engine: "sqlite", file: input.connection.file ?? "" }
+        : {
+            ...connectionOf(input.dialect, input.connection),
+            engine: input.dialect,
+          },
   });
 const plan = (input: {
   dialect: SqlDialect;
@@ -27,8 +41,13 @@ const start = (input: {
 }) =>
   apiRequest("POST /dbf/session/:id/sql/:dialect/import", {
     params: { id: input.sessionId, dialect: input.dialect },
-    body: { ...input.connection, ...input.options },
-  }).then((status) => trackStartedFileImport(input.sessionId, input.dialect, status));
+    body: {
+      ...connectionOf(input.dialect, input.connection),
+      ...input.options,
+    },
+  }).then((status) =>
+    trackStartedFileImport(input.sessionId, input.dialect, status),
+  );
 export const useSqlConnectionTest = () => useApiMutation(test);
 export const useSqlPlan = () => useApiMutation(plan);
 export const useSqlImport = () => useApiMutation(start);
@@ -46,6 +65,12 @@ const catalog = (input: {
   connection: SqlConnectionInput;
 }) =>
   apiRequest("POST /dbf/native/catalog", {
-    body: { engine: input.dialect, ...input.connection },
+    body:
+      input.dialect === "sqlite"
+        ? { engine: "sqlite", file: input.connection.file ?? "" }
+        : {
+            ...connectionOf(input.dialect, input.connection),
+            engine: input.dialect,
+          },
   });
 export const useSqlCatalog = () => useApiMutation(catalog);

@@ -11,7 +11,14 @@ import {
 import { spawn, type ChildProcessByStdio } from 'child_process';
 import { existsSync } from 'fs';
 import * as path from 'path';
-export type NativeEngine = 'mysql' | 'mongo' | 'postgres' | 'mssql' | 'redis';
+import { sqliteFile } from '../sqlite-files';
+export type NativeEngine =
+  | 'mysql'
+  | 'mongo'
+  | 'postgres'
+  | 'mssql'
+  | 'redis'
+  | 'sqlite';
 export interface NativeServer {
   id: string;
   engine: NativeEngine;
@@ -36,6 +43,22 @@ export interface NativeConnection {
   encrypt?: boolean;
   trustServerCertificate?: boolean;
   uri?: string;
+  /** SQLite: the token from the desktop app's file dialog (the connector receives the path). */
+  file?: string;
+  /** SQLite: open the file read-only. */
+  readOnly?: boolean;
+}
+/** What the connector receives: SQLite tokens resolved to paths, nothing else changed. */
+function forConnector(connection: NativeConnection): NativeConnection {
+  if (connection.engine === 'sqlite') {
+    const { path: file } = sqliteFile(connection.file);
+    return connection.readOnly
+      ? { engine: 'sqlite', file, readOnly: true }
+      : { engine: 'sqlite', file };
+  }
+  if (connection.file !== undefined || connection.readOnly !== undefined)
+    throw new BadRequestException('A file belongs only to SQLite connections');
+  return connection;
 }
 export interface NativeConnectionInfo {
   serverVersion: string;
@@ -75,7 +98,38 @@ export interface NativeSchema {
     }[];
   }[];
 }
+/** Tables, primary keys and foreign keys of one database, as the ER diagram draws them. */
+export interface NativeDiagram {
+  engine: NativeEngine;
+  database: string;
+  elapsedMs: number;
+  truncated: boolean;
+  tables: {
+    schema: string;
+    name: string;
+    kind: 'table' | 'view' | 'collection';
+    columns: {
+      name: string;
+      dataType: string;
+      nullable: boolean;
+      ordinal: number;
+      primaryKey: boolean;
+    }[];
+  }[];
+  foreignKeys: {
+    name: string;
+    schema: string;
+    table: string;
+    columns: string[];
+    refSchema: string;
+    refTable: string;
+    refColumns: string[];
+    onDelete: string;
+    onUpdate: string;
+  }[];
+}
 type NativeRequest =
+  | { command: 'diagram'; connection: NativeConnection; schema?: string }
   | { command: 'tools'; manifest: string }
   | {
       command: 'schemaCompare';
@@ -93,7 +147,22 @@ type NativeRequest =
   | { command: 'discover' }
   | { command: 'test' | 'catalog' | 'inspect'; connection: NativeConnection }
   | { command: 'diagnose'; endpoint: NativeEndpoint }
-  | { command: 'wipe'; root: string; targets: string[] };
+  | { command: 'wipe'; root: string; targets: string[] }
+  | ({ command: 'dbfWrite' } & NativeDbfWrite);
+
+/**
+ * One DBF record for the connector to write while it holds the record locks of the programs that
+ * share the table. Records are base64; `expected` is the record as the editor read it.
+ */
+export interface NativeDbfWrite {
+  path: string;
+  headerLength: number;
+  recordLength: number;
+  recno?: number;
+  expected?: string;
+  data: string;
+  date: [number, number, number];
+}
 
 /** What the Rust connector overwrote and deleted; failed entries are counted, never named. */
 export interface NativeWipeReport {
@@ -176,11 +245,70 @@ function diagnosticResult(value: unknown): value is NativeDiagnostic {
     strings(value.resolvedAddresses)
   );
 }
+function diagramResult(value: unknown): value is NativeDiagram {
+  const text = (v: unknown) => typeof v === 'string';
+  const names = (v: unknown) =>
+    Array.isArray(v) && v.length >= 1 && v.length <= 64 && v.every(text);
+  return (
+    record(value) &&
+    typeof value.engine === 'string' &&
+    ['mysql', 'mongo', 'postgres', 'mssql', 'sqlite'].includes(value.engine) &&
+    text(value.database) &&
+    typeof value.truncated === 'boolean' &&
+    typeof value.elapsedMs === 'number' &&
+    Number.isSafeInteger(value.elapsedMs) &&
+    value.elapsedMs >= 0 &&
+    Array.isArray(value.tables) &&
+    value.tables.length <= 1000 &&
+    value.tables.every(
+      (table: unknown) =>
+        record(table) &&
+        text(table.schema) &&
+        text(table.name) &&
+        typeof table.kind === 'string' &&
+        ['table', 'view', 'collection'].includes(table.kind) &&
+        Array.isArray(table.columns) &&
+        table.columns.length <= 20000 &&
+        table.columns.every(
+          (column: unknown) =>
+            record(column) &&
+            text(column.name) &&
+            text(column.dataType) &&
+            typeof column.nullable === 'boolean' &&
+            typeof column.primaryKey === 'boolean' &&
+            typeof column.ordinal === 'number' &&
+            Number.isSafeInteger(column.ordinal) &&
+            column.ordinal >= 1,
+        ),
+    ) &&
+    Array.isArray(value.foreignKeys) &&
+    value.foreignKeys.length <= 5000 &&
+    value.foreignKeys.every(
+      (key: unknown) =>
+        record(key) &&
+        [
+          'name',
+          'schema',
+          'table',
+          'refSchema',
+          'refTable',
+          'onDelete',
+          'onUpdate',
+        ].every((k) => text(key[k])) &&
+        names(key.columns) &&
+        names(key.refColumns) &&
+        (key.columns as unknown[]).length ===
+          (key.refColumns as unknown[]).length,
+    )
+  );
+}
 function schemaResult(value: unknown): value is NativeSchema {
   return (
     record(value) &&
     typeof value.engine === 'string' &&
-    ['mysql', 'mongo', 'postgres', 'mssql', 'redis'].includes(value.engine) &&
+    ['mysql', 'mongo', 'postgres', 'mssql', 'redis', 'sqlite'].includes(
+      value.engine,
+    ) &&
     typeof value.database === 'string' &&
     typeof value.truncated === 'boolean' &&
     typeof value.elapsedMs === 'number' &&
@@ -245,16 +373,33 @@ export class NativeConnectorService {
     return this.discovery;
   }
   test(connection: NativeConnection): Promise<NativeConnectionInfo> {
-    return this.run({ command: 'test', connection });
+    return this.run({ command: 'test', connection: forConnector(connection) });
   }
   catalog(connection: NativeConnection): Promise<NativeConnectionInfo> {
-    return this.run({ command: 'catalog', connection });
+    return this.run({
+      command: 'catalog',
+      connection: forConnector(connection),
+    });
   }
   diagnose(endpoint: NativeEndpoint): Promise<NativeDiagnostic> {
     return this.run({ command: 'diagnose', endpoint });
   }
+  /** The ER diagram of the connection's database; `schema` narrows PostgreSQL and SQL Server. */
+  diagram(
+    connection: NativeConnection,
+    schema?: string,
+  ): Promise<NativeDiagram> {
+    return this.run({
+      command: 'diagram',
+      connection: forConnector(connection),
+      ...(schema ? { schema } : {}),
+    });
+  }
   inspect(connection: NativeConnection): Promise<NativeSchema> {
-    return this.run({ command: 'inspect', connection });
+    return this.run({
+      command: 'inspect',
+      connection: forConnector(connection),
+    });
   }
   query(
     connection: NativeConnection,
@@ -262,11 +407,14 @@ export class NativeConnectorService {
     maxRows: number,
     signal?: AbortSignal,
   ): Promise<NativeQueryResult> {
-    if (!['mysql', 'postgres', 'mssql'].includes(connection.engine))
+    if (!['mysql', 'postgres', 'mssql', 'sqlite'].includes(connection.engine))
       throw new BadRequestException(
-        'The SQL editor supports PostgreSQL, MySQL and SQL Server',
+        'The SQL editor supports PostgreSQL, MySQL, SQL Server and SQLite',
       );
-    return this.run({ command: 'query', connection, sql, maxRows }, signal);
+    return this.run(
+      { command: 'query', connection: forConnector(connection), sql, maxRows },
+      signal,
+    );
   }
   tools(
     manifest: string,
@@ -282,13 +430,23 @@ export class NativeConnectorService {
     signal?: AbortSignal,
   ): Promise<Record<string, unknown>> {
     return this.run(
-      { command: 'schemaCompare', source, target, sourceSchema, targetSchema },
+      {
+        command: 'schemaCompare',
+        source: forConnector(source),
+        target: forConnector(target),
+        sourceSchema,
+        targetSchema,
+      },
       signal,
     );
   }
   /** True when the Rust connector binary is present (wipe falls back to plain deletion otherwise). */
   get available(): boolean {
     return !!this.binary && existsSync(this.binary);
+  }
+  /** Write one DBF record under the other programs' record locks; returns its number. */
+  dbfWrite(change: NativeDbfWrite): Promise<{ recno: number }> {
+    return this.run({ command: 'dbfWrite', ...change });
   }
   /** Overwrite with zeros and delete `targets`, which must lie inside the marked `root`. */
   wipe(root: string, targets: string[]): Promise<NativeWipeReport> {
@@ -309,7 +467,9 @@ export class NativeConnectorService {
     const input = JSON.stringify(request);
     if (
       Buffer.byteLength(input, 'utf8') >
-      (request.command === 'query' ? 262144 : 65536)
+      (request.command === 'query' || request.command === 'dbfWrite'
+        ? 262144
+        : 65536)
     )
       throw new BadRequestException('Connector request is too large');
     this.active++;
@@ -353,7 +513,9 @@ export class NativeConnectorService {
             ? 200000
             : request.command === 'query'
               ? 35000
-              : 20000,
+              : request.command === 'diagram'
+                ? 25000
+                : 20000,
       );
       signal?.addEventListener('abort', abort, { once: true });
       if (signal?.aborted) {
@@ -372,7 +534,16 @@ export class NativeConnectorService {
       child.stdout.on('data', (chunk: string) => {
         if (ended) return;
         outputBytes += Buffer.byteLength(chunk);
-        if (outputBytes <= (request.command === 'query' ? 4 : 1) * 1024 * 1024)
+        if (
+          outputBytes <=
+          (request.command === 'query'
+            ? 4
+            : request.command === 'diagram'
+              ? 9
+              : 1) *
+            1024 *
+            1024
+        )
           chunks.push(chunk);
         else {
           child.kill();
@@ -395,24 +566,33 @@ export class NativeConnectorService {
           const valid =
             request.command === 'wipe'
               ? wipeResult(parsed.result)
-              : request.command === 'tools' ||
-                  request.command === 'schemaCompare'
+              : request.command === 'dbfWrite'
                 ? record(parsed.result) &&
-                  parsed.result.connector === 'rust' &&
-                  (request.command === 'schemaCompare'
-                    ? parsed.result.operation === 'schemaCompare'
-                    : ['integrity', 'quality', 'reconcile', 'export'].includes(
-                        String(parsed.result.operation),
-                      ))
-                : request.command === 'query'
-                  ? queryResult(parsed.result)
-                  : request.command === 'discover'
-                    ? discoveryResult(parsed.result)
-                    : request.command === 'diagnose'
-                      ? diagnosticResult(parsed.result)
-                      : request.command === 'inspect'
-                        ? schemaResult(parsed.result)
-                        : connectionResult(parsed.result);
+                  Number.isInteger(parsed.result.recno) &&
+                  Number(parsed.result.recno) >= 1
+                : request.command === 'tools' ||
+                    request.command === 'schemaCompare'
+                  ? record(parsed.result) &&
+                    parsed.result.connector === 'rust' &&
+                    (request.command === 'schemaCompare'
+                      ? parsed.result.operation === 'schemaCompare'
+                      : [
+                          'integrity',
+                          'quality',
+                          'reconcile',
+                          'export',
+                        ].includes(String(parsed.result.operation)))
+                  : request.command === 'query'
+                    ? queryResult(parsed.result)
+                    : request.command === 'discover'
+                      ? discoveryResult(parsed.result)
+                      : request.command === 'diagnose'
+                        ? diagnosticResult(parsed.result)
+                        : request.command === 'inspect'
+                          ? schemaResult(parsed.result)
+                          : request.command === 'diagram'
+                            ? diagramResult(parsed.result)
+                            : connectionResult(parsed.result);
           if (parsed.ok === true && valid)
             finish(undefined, parsed.result as T);
           else if (parsed.ok === true)

@@ -1,17 +1,55 @@
 import type {
   EditorConnection,
+  EditorConnectionBody,
   EditorEngine,
   QuerySet,
   SqlDialect,
 } from "@/api/sql-editor.types";
-export const ENGINE_PORTS: Record<EditorEngine, number> = { postgres: 5432, mysql: 3306, mssql: 1433 };
+export const ENGINE_PORTS: Record<EditorEngine, number> = {
+  postgres: 5432,
+  mysql: 3306,
+  mssql: 1433,
+  sqlite: 0,
+};
 export const ENGINE_NAMES: Record<EditorEngine, string> = {
   postgres: "PostgreSQL",
   mysql: "MySQL / MariaDB",
   mssql: "SQL Server",
+  sqlite: "SQLite",
 };
 export const isEditorEngine = (engine: string): engine is EditorEngine =>
-  ["postgres", "mysql", "mssql"].includes(engine);
+  ["postgres", "mysql", "mssql", "sqlite"].includes(engine);
+const SQLITE_TOKEN = /^sqlite-[0-9a-f]{32}$/;
+/** What the gateway receives: a SQLite file is only its token (and the read-only flag). */
+export function connectionBody(
+  connection: EditorConnection,
+  readOnly: boolean,
+): EditorConnectionBody {
+  if (connection.engine === "sqlite")
+    return {
+      engine: "sqlite",
+      file: connection.file ?? "",
+      ...(readOnly ? { readOnly: true } : {}),
+    };
+  const { file, fileName, ...server } = connection;
+  void file;
+  void fileName;
+  return { ...server, engine: connection.engine };
+}
+/** "SQLite · shop.db" or "PostgreSQL · ann@db:5432". */
+export function connectionLabel(
+  connection: Omit<EditorConnection, "password">,
+): string {
+  return connection.engine === "sqlite"
+    ? ENGINE_NAMES.sqlite + " · " + (connection.fileName ?? "")
+    : ENGINE_NAMES[connection.engine] +
+        " · " +
+        connection.user +
+        "@" +
+        connection.host +
+        ":" +
+        connection.port;
+}
 let idCounter = 0;
 export function editorId(): string {
   return (
@@ -29,12 +67,32 @@ export type ConnectionProfile = {
   id: string;
   label: string;
   connection: Omit<EditorConnection, "password">;
+  /** Refuse statements that change data or structure on this connection. */
+  readOnly?: boolean;
 };
 export function safeConnection(
   value: unknown,
 ): Omit<EditorConnection, "password"> | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const c = value as Record<string, unknown>;
+  if (c.engine === "sqlite")
+    return typeof c.file === "string" &&
+      SQLITE_TOKEN.test(c.file) &&
+      typeof c.fileName === "string" &&
+      c.fileName.trim() &&
+      c.fileName.length <= 255
+      ? {
+          engine: "sqlite",
+          host: "",
+          port: 0,
+          user: "",
+          database: "main",
+          encrypt: false,
+          trustServerCertificate: false,
+          file: c.file,
+          fileName: c.fileName,
+        }
+      : null;
   if (
     typeof c.engine !== "string" ||
     !isEditorEngine(c.engine) ||
@@ -72,7 +130,14 @@ export function loadConnections(): ConnectionProfile[] {
       return connection &&
         typeof p.id === "string" &&
         typeof p.label === "string"
-        ? [{ id: p.id.slice(0, 64), label: p.label.slice(0, 256), connection }]
+        ? [
+            {
+              id: p.id.slice(0, 64),
+              label: p.label.slice(0, 256),
+              connection,
+              ...(p.readOnly === true ? { readOnly: true } : {}),
+            },
+          ]
         : [];
     });
   } catch {
@@ -82,7 +147,16 @@ export function loadConnections(): ConnectionProfile[] {
 export function saveConnections(profiles: ConnectionProfile[]): void {
   const safe = profiles.slice(0, 30).flatMap((p) => {
     const connection = safeConnection(p.connection);
-    return connection ? [{ id: p.id, label: p.label, connection }] : [];
+    return connection
+      ? [
+          {
+            id: p.id,
+            label: p.label,
+            connection,
+            ...(p.readOnly ? { readOnly: true } : {}),
+          },
+        ]
+      : [];
   });
   try {
     localStorage.setItem(STORAGE, JSON.stringify(safe));

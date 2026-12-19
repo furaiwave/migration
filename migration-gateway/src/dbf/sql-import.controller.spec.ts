@@ -92,4 +92,29 @@ describe('SQL import API validation', () => {
       .expect(400);
     expect(imports.startImport).not.toHaveBeenCalled();
   });
+  test('sqlite takes only a file token, and a token belongs only to sqlite', async () => {
+    const file = 'sqlite-' + 'a'.repeat(32);
+    await request(app.getHttpServer())
+      .post('/dbf/sql/sqlite/test-connection')
+      .send({ file })
+      .expect(200);
+    expect(imports.testConnection).toHaveBeenLastCalledWith('sqlite', { file });
+    await request(app.getHttpServer())
+      .post('/dbf/session/test/sql/sqlite/import')
+      .send({ file, writeMode: 'replace' })
+      .expect(200);
+    for (const body of [
+      {},
+      { file: 'C:/Windows/win.ini' },
+      { file, host: 'x' },
+    ])
+      await request(app.getHttpServer())
+        .post('/dbf/sql/sqlite/test-connection')
+        .send(body)
+        .expect(400);
+    await request(app.getHttpServer())
+      .post('/dbf/sql/postgres/test-connection')
+      .send({ ...connection, file })
+      .expect(400);
+  });
 });

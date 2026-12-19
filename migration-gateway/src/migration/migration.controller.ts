@@ -28,13 +28,15 @@ import { MigrationService } from './migration.service';
 import type { Engine, MigrationMode } from './migration.types';
 
 export class ConnectionDto {
-  @IsIn(['mysql', 'mongo', 'postgres', 'mssql', 'redis']) engine!: Engine;
+  @IsIn(['mysql', 'mongo', 'postgres', 'mssql', 'redis', 'sqlite'])
+  engine!: Engine;
   @IsOptional() @IsString() @MaxLength(255) host?: string;
   @IsOptional() @IsInt() @Min(1) @Max(65535) port?: number;
   @IsOptional() @IsString() @MaxLength(256) user?: string;
   @IsOptional() @IsString() @MaxLength(8192) password?: string;
   @IsString() @MinLength(1) @MaxLength(128) database!: string;
   @IsOptional() @IsString() @MaxLength(8192) uri?: string;
+  @IsOptional() @IsString() @MaxLength(64) file?: string;
   @IsOptional() @IsBoolean() encrypt?: boolean;
   @IsOptional() @IsBoolean() trustServerCertificate?: boolean;
 }

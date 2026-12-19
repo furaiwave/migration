@@ -27,6 +27,10 @@ jobs:
           cache-dependency-path: |
             migration-gateway/package-lock.json
             client/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      # DBF edits are written by the Rust connector (record locks): the gateway tests use the real one.
+      - name: Build Rust connector
+        run: cargo build --release --locked --manifest-path native/db-connector/Cargo.toml
       - name: Test API and client
         run: |
           npm ci --prefix migration-gateway

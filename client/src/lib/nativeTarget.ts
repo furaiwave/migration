@@ -103,12 +103,13 @@ export function selectNativeServer(server: NativeServer) {
 export const useNativeTarget = () =>
   useSyncExternalStore(subscribeNativeTarget, getNativeTarget);
 export function useNativeSelection(
-  engine: DatabaseEngine,
+  // SQLite has no server to pick: it never matches a selection.
+  engine: DatabaseEngine | "sqlite",
   onSelect: (server: NativeServer) => void,
   busy: boolean,
   preserveInitial = false,
 ) {
-  const selected = state.servers[engine];
+  const selected = engine === "sqlite" ? undefined : state.servers[engine];
   const applied = useRef<string | null>(
     preserveInitial && selected
       ? JSON.stringify([selected.engine, selected.host, selected.port])
@@ -116,7 +117,7 @@ export function useNativeSelection(
   );
   useEffect(() => {
     const update = () => {
-      const selected = state.servers[engine];
+      const selected = engine === "sqlite" ? undefined : state.servers[engine];
       const endpoint = selected
         ? JSON.stringify([selected.engine, selected.host, selected.port])
         : null;

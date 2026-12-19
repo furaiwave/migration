@@ -18,6 +18,21 @@ INSERT, UPDATE, DELETE and DDL execute with the connected user's permissions. DD
 
 Each run opens a dedicated connection. Submit BEGIN/COMMIT and related statements as one script; transactions, connection-local settings and temporary tables do not carry across executions. Closing a connection rolls back an uncommitted transaction. Query tabs, imported SQL text, history, row limits, pane sizes and connection metadata are restored after F5 through the active workspace cache. Passwords and query result sets are kept in memory. Reload requires an explicit connection and never reruns SQL; use **Save SQL file** for a portable script.
 
+## Safety and read-only connections
+
+Before a run on a database, the editor checks each statement. `DROP` (including `ALTER … DROP`), `TRUNCATE`, and `UPDATE` or `DELETE` without a top-level `WHERE` need confirmation; the prompt lists them with their position in the script. Cancelling sends nothing. Comments, strings and subqueries do not count, so a `WHERE` inside a subquery does not bound an `UPDATE`. SQL dumps run in a temporary copy and are not checked.
+
+**Read/write** in the header switches the connection to **Read only**, and saved connections remember the setting. In read-only mode the editor refuses statements that change data, structure, permissions or server state before sending them, and **Edit data** is off. On PostgreSQL and MySQL/MariaDB every run also starts with `SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY` or `SET SESSION TRANSACTION READ ONLY`, so the server refuses writes that the check might miss, such as a function that modifies data. Its result is hidden. SQL Server has no session read-only mode; there only the editor's check applies. Read-only mode prevents accidents; it does not replace database permissions, so give production connections a user without write rights.
+
+## Schema tree menu
+
+Right-click a table, view or column in the tree, or press **Shift+F10** or the menu key, to open its menu:
+
+- **Browse rows** and **Count rows** run in a new tab.
+- **Show DDL** opens the definition in a new tab. MySQL uses `SHOW CREATE TABLE` / `SHOW CREATE VIEW`; SQLite dumps use the SQL stored in `sqlite_master`; PostgreSQL and SQL Server views use `pg_get_viewdef` and `OBJECT_DEFINITION`. PostgreSQL and SQL Server tables get a `CREATE TABLE` written from the column list, with columns, types, NOT NULL and the primary key; a comment says that defaults, indexes, foreign keys and checks are not included.
+- **Generate SELECT**, **Generate INSERT** and **Generate UPDATE** open SQL in a new tab without running it. INSERT has a NULL with the column type for every column; UPDATE compares the key with NULL, so it matches no row until you fill in values.
+- **Insert name** and **Copy name** use the quoted, schema-qualified name. For a column there are also **Most frequent values**.
+
 ## Editing table data
 
 Results of a plain `SELECT` from one table, such as **Browse rows**, can be edited: click **Edit data**. The editor looks up the table's primary key, which must be part of the result. Double-click a cell, press Enter or F2, or start typing to change it; Delete sets NULL. Changed cells are highlighted until you **Discard** them or click **Review and apply**. The review shows the generated script: one UPDATE per changed row, matched by the original key values, inside a single transaction. **Open in new tab** lets you adjust the script before running it. After the changes are applied, the grid shows the new values. If a statement does not change exactly one row, Messages shows a warning. Results with joins, grouping, DISTINCT, subqueries or several tables cannot be edited.

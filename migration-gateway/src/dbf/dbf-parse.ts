@@ -61,6 +61,7 @@ export function parseTable(
   index: IndexSource | null,
   previewRows: number,
   encoding: string | null,
+  countLive = true,
 ): DbfParseResult {
   try {
     const reader = memo ? openMemo(memo.buffer, memo.format) : null;
@@ -69,6 +70,7 @@ export function parseTable(
       Math.min(previewRows, MAX_PREVIEW_ROWS),
       reader,
       encoding,
+      countLive,
     );
     const rh = raw.header;
 

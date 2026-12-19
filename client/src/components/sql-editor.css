@@ -1,10 +1,10 @@
 /* SQL editor: explorer | editor over results, the way database IDEs lay it out. */
 .sql-workspace {
   --editor-keyword: var(--primary);
-  --editor-type: #7c3aed;
-  --editor-string: #9a5b0c;
-  --editor-number: #0e7490;
-  --editor-identifier: #be185d;
+  --editor-type: var(--neon-violet);
+  --editor-string: var(--ok);
+  --editor-number: var(--neon-cyan);
+  --editor-identifier: var(--foreground);
   --sql-row: 28px;
   display: flex;
   flex-direction: column;
@@ -13,12 +13,6 @@
   /* Fill the page between the top of the content and the activity dock. */
   height: calc(100svh - var(--sticky-top, 0px) - 46px - 24px);
   min-height: 560px;
-}
-.dark .sql-workspace {
-  --editor-type: #c4b5fd;
-  --editor-string: #e4bf8a;
-  --editor-number: #83cbd8;
-  --editor-identifier: #f9a8d4;
 }
 .workspace-shell:has(.workspace-console[data-open="true"]) .sql-workspace {
   height: calc(100svh - var(--sticky-top, 0px) - 372px);
@@ -56,9 +50,10 @@
 }
 .sql-title h2 {
   font-family: var(--font-heading);
-  font-size: 19px;
-  font-weight: 650;
-  letter-spacing: -0.015em;
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
   line-height: 1.2;
 }
 .sql-title .workspace-description {
@@ -125,7 +120,7 @@
   border-color: color-mix(in oklch, var(--primary) 55%, var(--border));
 }
 .sql-connection-status.is-connected > svg {
-  color: #16a34a;
+  color: var(--ok);
 }
 .sql-connection-status small {
   overflow: hidden;
@@ -484,7 +479,7 @@ body[data-resizing="y"] {
   width: 7px;
   height: 7px;
   border-radius: 0;
-  background: #f59e0b;
+  background: var(--warn);
 }
 .sql-query-toolbar {
   display: flex;
@@ -634,7 +629,7 @@ body[data-resizing="y"] {
 }
 .sql-code-editor .cm-completionIcon-snippet::after {
   content: "⧉";
-  color: #d97706;
+  color: var(--warn);
 }
 .sql-code-editor .cm-completionIcon-function::after {
   content: "ƒ";
@@ -883,9 +878,9 @@ body[data-resizing="y"] {
   align-items: center;
   gap: 4px;
   padding: 2px 2px 2px 10px;
-  border: 1px solid color-mix(in oklch, #f59e0b 50%, var(--border));
+  border: 1px solid color-mix(in oklch, var(--warn) 50%, var(--border));
   border-radius: var(--radius-md);
-  background: color-mix(in oklch, #f59e0b 8%, transparent);
+  background: color-mix(in oklch, var(--warn) 8%, transparent);
 }
 .sql-edit-count {
   margin-right: 4px;
@@ -972,7 +967,7 @@ body[data-resizing="y"] {
 }
 .sql-grid-header > .is-key > svg:first-child {
   flex: none;
-  color: #d97706;
+  color: var(--warn);
 }
 .sql-grid-header small {
   flex: none;
@@ -1030,7 +1025,7 @@ body[data-resizing="y"] {
   background: color-mix(in oklch, var(--muted) 45%, transparent);
 }
 .sql-grid-row.is-changed > .sql-grid-number {
-  box-shadow: inset 3px 0 0 #f59e0b;
+  box-shadow: inset 3px 0 0 var(--warn);
 }
 .sql-grid-row > button,
 .sql-grid-input {
@@ -1059,10 +1054,10 @@ body[data-resizing="y"] {
   box-shadow: inset 0 0 0 2px var(--primary);
 }
 .sql-grid-row > button.is-edited {
-  background: color-mix(in oklch, #f59e0b 20%, transparent);
+  background: color-mix(in oklch, var(--warn) 20%, transparent);
 }
 .sql-grid-row > button.is-edited.is-selected {
-  background: color-mix(in oklch, #f59e0b 30%, transparent);
+  background: color-mix(in oklch, var(--warn) 30%, transparent);
 }
 .sql-grid-viewport[data-editing] .sql-grid-row > button {
   cursor: text;
@@ -1144,10 +1139,7 @@ body[data-resizing="y"] {
   color: var(--destructive);
 }
 .sql-log-line.is-warning > span {
-  color: #b45309;
-}
-.dark .sql-log-line.is-warning > span {
-  color: #fbbf24;
+  color: var(--warn);
 }
 
 /* Execution plan. */
@@ -1218,7 +1210,7 @@ body[data-resizing="y"] {
   bottom: 3px;
   left: 0;
   border-radius: var(--radius-sm);
-  background: color-mix(in oklch, #f59e0b 16%, transparent);
+  background: color-mix(in oklch, var(--warn) 16%, transparent);
   pointer-events: none;
 }
 .sql-plan-step strong {
@@ -1522,9 +1514,9 @@ body[data-resizing="y"] {
 }
 .sql-notice.is-warning {
   margin: 8px 10px 0;
-  border-left: 3px solid #f59e0b;
+  border-left: 3px solid var(--warn);
   border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
-  background: color-mix(in oklch, #f59e0b 9%, transparent);
+  background: color-mix(in oklch, var(--warn) 9%, transparent);
   color: var(--foreground);
 }
 
@@ -1629,4 +1621,73 @@ body[data-resizing="y"] {
 .sql-connection-dialog::backdrop,
 .sql-value-dialog::backdrop {
   background: color-mix(in srgb, black 55%, transparent);
+}
+
+/* Context menu of the schema tree. */
+.sql-tree-menu {
+  position: fixed;
+  z-index: 80;
+  display: flex;
+  flex-direction: column;
+  min-width: 210px;
+  max-width: 320px;
+  padding: 4px;
+  border: 1px solid var(--frame);
+  background: var(--popover);
+  color: var(--foreground);
+  box-shadow: 4px 4px 0 var(--shadow-hard);
+  font-size: 12px;
+}
+.sql-tree-menu-title {
+  overflow: hidden;
+  padding: 4px 8px 6px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 4px;
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.sql-tree-menu button {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  height: 28px;
+  padding: 0 8px;
+  text-align: start;
+}
+.sql-tree-menu button.is-separated {
+  margin-top: 5px;
+  box-shadow: 0 -1px 0 var(--border);
+}
+.sql-tree-menu button > svg {
+  flex: none;
+  color: var(--muted-foreground);
+}
+.sql-tree-menu button:hover:not(:disabled),
+.sql-tree-menu button:focus-visible {
+  outline: none;
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+.sql-tree-menu button:hover:not(:disabled) > svg,
+.sql-tree-menu button:focus-visible > svg {
+  color: inherit;
+}
+.sql-tree-menu button:disabled {
+  opacity: 0.45;
+}
+
+/* Read-only switch: loud when on, so it is never forgotten. */
+.sql-read-only-toggle.is-on {
+  border: 1px solid var(--warn);
+  background: color-mix(in oklch, var(--warn) 16%, transparent);
+  color: var(--foreground);
+}
+.sql-read-only-toggle.is-on svg {
+  color: var(--warn);
+}
+.sql-read-only-choice {
+  flex-basis: 100%;
 }

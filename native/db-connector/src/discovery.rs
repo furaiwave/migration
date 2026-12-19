@@ -363,6 +363,8 @@ async fn probe(host: &str, port: u16, engine: Engine) -> (bool, bool) {
     };
     let handshake = async {
         match engine {
+            // Files, not servers: never probed on the network.
+            Engine::Sqlite => Ok(false),
             Engine::Redis => {
                 tcp.write_all(b"*1\r\n$4\r\nPING\r\n").await?;
                 let mut b = [0; 128];
@@ -447,6 +449,7 @@ pub async fn discover() -> Discovery {
                 Engine::Postgres => 5433,
                 Engine::Mongo => 27018,
                 Engine::Mssql => 1434,
+                Engine::Sqlite => continue,
             },
         ] {
             candidates.push(server(engine, port, "port", engine.label().to_string()));

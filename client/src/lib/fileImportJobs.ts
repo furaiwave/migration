@@ -1,6 +1,7 @@
 import { pageMemory } from "./pageMemory";
 import type { DatabaseEngine } from "./nativeTarget";
-export type FileImportEngine = DatabaseEngine;
+/** Server engines, plus SQLite files in the desktop app. */
+export type FileImportEngine = DatabaseEngine | "sqlite";
 interface SavedImport {
   sessionId: string;
   engine: FileImportEngine;
@@ -13,6 +14,7 @@ const engines: FileImportEngine[] = [
   "postgres",
   "mssql",
   "redis",
+  "sqlite",
 ];
 const identifier = /^[A-Za-z0-9_-]{1,128}$/;
 function read(): SavedImport[] {

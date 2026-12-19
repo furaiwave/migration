@@ -1,8 +1,9 @@
-import {useSessionState,useHasSessionDraft} from '@/state/hooks';
-import { useFileImportRecovery } from '@/hooks/useFileImportRecovery';
-import { useImportActivity } from '@/lib/importActivity';
+import { useSessionState, useHasSessionDraft } from "@/state/hooks";
+import { useFileImportRecovery } from "@/hooks/useFileImportRecovery";
+import { useImportActivity } from "@/lib/importActivity";
 import { mergeImportStatus } from "@/lib/importStatus";
 import { NativeSchemaInspector } from "./NativeSchemaInspector";
+import { SqliteFileField } from "./SqliteFileField";
 import { isMissingImportJob, lostImportMessage } from "@/lib/importPolling";
 import { useNativeSelection } from "@/lib/nativeTarget";
 import { useContext, useEffect, useState } from "react";
@@ -38,8 +39,14 @@ const DEFAULTS: SqlImportOptions = {
   orphansAsNull: false,
 };
 const statusReaders = {
-  postgres: (jobId: string) => fetchSqlImport('postgres', jobId),
-  mssql: (jobId: string) => fetchSqlImport('mssql', jobId),
+  postgres: (jobId: string) => fetchSqlImport("postgres", jobId),
+  mssql: (jobId: string) => fetchSqlImport("mssql", jobId),
+  sqlite: (jobId: string) => fetchSqlImport("sqlite", jobId),
+};
+const NAMES: Record<SqlDialect, string> = {
+  postgres: "PostgreSQL",
+  mssql: "MSSQL",
+  sqlite: "SQLite",
 };
 export function SqlImportPanel({
   dialect,
@@ -50,17 +57,25 @@ export function SqlImportPanel({
   sessionId: string;
   graph: DbfRelationshipGraph;
 }) {
-  const name = dialect === "postgres" ? "PostgreSQL" : "MSSQL";
-  const [connection, setConnection] = useSessionState<SqlConnectionInput>(`files.import.${sessionId}.${dialect}.connection`, () => ({
-    host: "localhost",
-    port: dialect === "postgres" ? 5432 : 1433,
-    user: dialect === "postgres" ? "postgres" : "sa",
-    password: "",
-    database: "",
-    encrypt: true,
-    trustServerCertificate: false,
-  }));
-  const [options, setOptions] = useSessionState<SqlImportOptions>(`files.import.${sessionId}.${dialect}.options`, DEFAULTS);
+  const name = NAMES[dialect];
+  // A SQLite file is chosen in the desktop app; it has no host, account or database list.
+  const sqlite = dialect === "sqlite";
+  const [connection, setConnection] = useSessionState<SqlConnectionInput>(
+    `files.import.${sessionId}.${dialect}.connection`,
+    () => ({
+      host: "localhost",
+      port: dialect === "postgres" ? 5432 : dialect === "mssql" ? 1433 : 0,
+      user: dialect === "postgres" ? "postgres" : "sa",
+      password: "",
+      database: dialect === "sqlite" ? "main" : "",
+      encrypt: dialect !== "sqlite",
+      trustServerCertificate: false,
+    }),
+  );
+  const [options, setOptions] = useSessionState<SqlImportOptions>(
+    `files.import.${sessionId}.${dialect}.options`,
+    DEFAULTS,
+  );
   const test = useSqlConnectionTest();
   const run = useSqlImport();
   const catalog = useSqlCatalog();
@@ -72,7 +87,10 @@ export function SqlImportPanel({
     data: SqlImportPlan;
   } | null>(null);
   const planKey = JSON.stringify(options);
-  const [job, setJob] = useSessionState<MysqlImportStatus | null>(`runtime.files.${sessionId}.${dialect}.job`, null);
+  const [job, setJob] = useSessionState<MysqlImportStatus | null>(
+    `runtime.files.${sessionId}.${dialect}.job`,
+    null,
+  );
   const [pollError, setPollError] = useState<unknown>(null);
   const [cancelling, setCancelling] = useState(false);
   const recovery = useFileImportRecovery({
@@ -82,9 +100,12 @@ export function SqlImportPanel({
     load: statusReaders[dialect],
     onRestore: setJob,
   });
-  useImportActivity(recovery.restoring || run.isPending || job?.state === "running");
+  useImportActivity(
+    recovery.restoring || run.isPending || job?.state === "running",
+  );
   const busy =
-    recovery.restoring || catalog.isPending ||
+    recovery.restoring ||
+    catalog.isPending ||
     run.isPending ||
     test.isPending ||
     job?.state === "running";
@@ -130,7 +151,7 @@ export function SqlImportPanel({
       void fetchSqlImport(dialect, job.jobId)
         .then((next) => {
           if (active) {
-            setJob(current => mergeImportStatus(current, next));
+            setJob((current) => mergeImportStatus(current, next));
             setPollError(null);
           }
         })
@@ -138,10 +159,16 @@ export function SqlImportPanel({
           if (active) {
             if (isMissingImportJob(err)) {
               setPollError(null);
-              setJob(current => mergeImportStatus(current, { ...job, state: "failed", error: lostImportMessage() }));
+              setJob((current) =>
+                mergeImportStatus(current, {
+                  ...job,
+                  state: "failed",
+                  error: lostImportMessage(),
+                }),
+              );
             } else {
               setPollError(err);
-              setJob(current => mergeImportStatus(current, { ...job }));
+              setJob((current) => mergeImportStatus(current, { ...job }));
             }
           }
         });
@@ -152,18 +179,20 @@ export function SqlImportPanel({
     };
   }, [dialect, job, setJob]);
   const canCatalog =
+    !sqlite &&
     !!connection.host.trim() &&
     !!connection.user.trim() &&
     Number.isInteger(connection.port) &&
     connection.port >= 1 &&
     connection.port <= 65535;
-  const valid =
-    connection.host.trim() &&
-    connection.user.trim() &&
-    connection.database.trim() &&
-    Number.isInteger(connection.port) &&
-    connection.port >= 1 &&
-    connection.port <= 65535;
+  const valid = sqlite
+    ? !!connection.file
+    : !!connection.host.trim() &&
+      !!connection.user.trim() &&
+      !!connection.database.trim() &&
+      Number.isInteger(connection.port) &&
+      connection.port >= 1 &&
+      connection.port <= 65535;
   const ready =
     plan?.key === planKey &&
     plan.graph === graph &&
@@ -188,7 +217,7 @@ export function SqlImportPanel({
     if (!job) return;
     setCancelling(true);
     void cancelSqlImport(dialect, job.jobId)
-      .then(next => setJob(current => mergeImportStatus(current, next)))
+      .then((next) => setJob((current) => mergeImportStatus(current, next)))
       .catch((err) => {
         setPollError(err);
         setCancelling(false);
@@ -200,79 +229,95 @@ export function SqlImportPanel({
         {translate("Import")} · {name}
       </h3>
       <p className="text-xs text-muted-foreground">
-        {translate(
-          "Enter an existing database. Failure or cancellation rolls back the entire import. Schema: {0}.",
-          [dialect === "postgres" ? "public" : "dbo"],
-        )}
+        {sqlite
+          ? translate(
+              "Choose an existing SQLite file or create a new one. Failure or cancellation rolls back the entire import.",
+            )
+          : translate(
+              "Enter an existing database. Failure or cancellation rolls back the entire import. Schema: {0}.",
+              [dialect === "postgres" ? "public" : "dbo"],
+            )}
       </p>
       <fieldset
         disabled={busy}
         className="workspace-fieldset disabled:opacity-60"
       >
-        <legend>{translate("Database connection")}</legend>
-        <div className="workspace-connection-fields">
-          {(["host", "port", "user", "password", "database"] as const).map(
-            (key) => (
-              <label key={key} className="flex flex-col gap-1 text-xs">
-                {key === "host"
-                  ? translate("Host")
-                  : key === "port"
-                    ? translate("Port")
-                    : key === "user"
-                      ? translate("User")
-                      : key === "password"
-                        ? translate("Password")
-                        : translate("Database")}
-                <Input
-                  type={
-                    key === "password"
-                      ? "password"
-                      : key === "port"
-                        ? "number"
-                        : "text"
-                  }
-                  value={connection[key]}
-                  onChange={(e) =>
-                    update({
-                      [key]:
-                        key === "port"
-                          ? Number(e.target.value)
-                          : e.target.value,
-                    })
-                  }
-                  className={key === "port" ? "w-24" : "w-44"}
-                  min={key === "port" ? 1 : undefined}
-                  max={key === "port" ? 65535 : undefined}
-                  autoComplete={
-                    key === "password"
-                      ? "current-password"
+        <legend>
+          {translate(sqlite ? "SQLite file" : "Database connection")}
+        </legend>
+        {sqlite ? (
+          <SqliteFileField
+            fileName={connection.file ? connection.fileName : undefined}
+            allowCreate
+            onChoose={(choice) =>
+              update({ file: choice.token, fileName: choice.name })
+            }
+          />
+        ) : (
+          <div className="workspace-connection-fields">
+            {(["host", "port", "user", "password", "database"] as const).map(
+              (key) => (
+                <label key={key} className="flex flex-col gap-1 text-xs">
+                  {key === "host"
+                    ? translate("Host")
+                    : key === "port"
+                      ? translate("Port")
                       : key === "user"
-                        ? "username"
-                        : "off"
-                  }
-                />
-              </label>
-            ),
-          )}
-          <label className="flex items-center gap-2 text-xs">
-            <input
-              type="checkbox"
-              checked={connection.encrypt}
-              onChange={(e) => update({ encrypt: e.target.checked })}
-            />
-            TLS
-          </label>
-          <label className="flex items-center gap-2 text-xs">
-            <input
-              type="checkbox"
-              checked={connection.trustServerCertificate}
-              onChange={(e) =>
-                update({ trustServerCertificate: e.target.checked })
-              }
-            />
-            {translate("Trust server certificate")}
-          </label>
-        </div>
+                        ? translate("User")
+                        : key === "password"
+                          ? translate("Password")
+                          : translate("Database")}
+                  <Input
+                    type={
+                      key === "password"
+                        ? "password"
+                        : key === "port"
+                          ? "number"
+                          : "text"
+                    }
+                    value={connection[key]}
+                    onChange={(e) =>
+                      update({
+                        [key]:
+                          key === "port"
+                            ? Number(e.target.value)
+                            : e.target.value,
+                      })
+                    }
+                    className={key === "port" ? "w-24" : "w-44"}
+                    min={key === "port" ? 1 : undefined}
+                    max={key === "port" ? 65535 : undefined}
+                    autoComplete={
+                      key === "password"
+                        ? "current-password"
+                        : key === "user"
+                          ? "username"
+                          : "off"
+                    }
+                  />
+                </label>
+              ),
+            )}
+            <label className="flex items-center gap-2 text-xs">
+              <input
+                type="checkbox"
+                checked={connection.encrypt}
+                onChange={(e) => update({ encrypt: e.target.checked })}
+              />
+              TLS
+            </label>
+            <label className="flex items-center gap-2 text-xs">
+              <input
+                type="checkbox"
+                checked={connection.trustServerCertificate}
+                onChange={(e) =>
+                  update({ trustServerCertificate: e.target.checked })
+                }
+              />
+              {translate("Trust server certificate")}
+            </label>
+          </div>
+        )}
       </fieldset>
       <fieldset
         disabled={busy}
@@ -356,9 +401,7 @@ export function SqlImportPanel({
           </select>
           {catalog.state.data.elapsedMs !== undefined && (
             <span className="text-muted-foreground">
-              {translate("Check time: {0} ms", [
-                catalog.state.data.elapsedMs,
-              ])}
+              {translate("Check time: {0} ms", [catalog.state.data.elapsedMs])}
             </span>
           )}
         </label>
@@ -368,30 +411,34 @@ export function SqlImportPanel({
           {errorMessage(catalog.state.error)}
         </p>
       )}
-      {!connection.database.trim() && (
+      {!sqlite && !connection.database.trim() && (
         <p className="workspace-action-hint">
           {translate("First choose or enter a database.")}
         </p>
       )}
       <div className="workspace-transfer-actions flex flex-wrap gap-2">
-        <Button
-          variant="outline"
-          disabled={!canCatalog || !!busy}
-          onClick={() => {
-            void catalog.mutate({ dialect, connection }).catch(() => {});
-          }}
-        >
-          {translate("Load database list")}
-        </Button>
-        <Button
-          variant="outline"
-          disabled={!valid || busy}
-          onClick={() => {
-            void test.mutate({ dialect, connection }).catch(() => {});
-          }}
-        >
-          {translate("Test connection")}
-        </Button>
+        {!sqlite && (
+          <Button
+            variant="outline"
+            disabled={!canCatalog || !!busy}
+            onClick={() => {
+              void catalog.mutate({ dialect, connection }).catch(() => {});
+            }}
+          >
+            {translate("Load database list")}
+          </Button>
+        )}
+        {!sqlite && (
+          <Button
+            variant="outline"
+            disabled={!valid || busy}
+            onClick={() => {
+              void test.mutate({ dialect, connection }).catch(() => {});
+            }}
+          >
+            {translate("Test connection")}
+          </Button>
+        )}
         <Button
           className="ml-auto"
           disabled={!valid || busy || !ready}
@@ -401,13 +448,19 @@ export function SqlImportPanel({
         </Button>
       </div>
       {recovery.restoring && (
-        <p role="status" className="text-xs text-muted-foreground">{translate("Checking…")}</p>
+        <p role="status" className="text-xs text-muted-foreground">
+          {translate("Checking…")}
+        </p>
       )}
       {recovery.error != null && (
-        <p role="alert" className="text-xs text-destructive">{errorMessage(recovery.error)}</p>
+        <p role="alert" className="text-xs text-destructive">
+          {errorMessage(recovery.error)}
+        </p>
       )}
       {recovery.missing && !job && (
-        <p role="alert" className="text-xs text-destructive">{lostImportMessage()}</p>
+        <p role="alert" className="text-xs text-destructive">
+          {lostImportMessage()}
+        </p>
       )}
       {(test.isPending || run.isPending || planState.status === "pending") && (
         <p className="text-xs text-muted-foreground">
@@ -434,10 +487,12 @@ export function SqlImportPanel({
           {errorMessage(planState.error)}
         </p>
       )}
-      <NativeSchemaInspector
-        connection={{ engine: dialect, ...connection }}
-        disabled={!!busy}
-      />
+      {dialect !== "sqlite" && (
+        <NativeSchemaInspector
+          connection={{ ...connection, engine: dialect }}
+          disabled={!!busy}
+        />
+      )}
       {plan?.key === planKey && plan.graph === graph && (
         <>
           <div className="max-h-64 overflow-auto">
@@ -530,8 +585,8 @@ export function SqlImportPanel({
       )}
       {pollError != null && (
         <p role="alert" className="text-xs text-destructive">
-          {translate("Lost connection to the import:")} {errorMessage(pollError)}{" "}
-          {translate("— retrying…")}
+          {translate("Lost connection to the import:")}{" "}
+          {errorMessage(pollError)} {translate("— retrying…")}
         </p>
       )}
     </section>

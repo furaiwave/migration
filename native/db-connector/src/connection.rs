@@ -24,6 +24,12 @@ pub struct Connection {
     pub trust_server_certificate: bool,
     #[serde(default)]
     pub uri: String,
+    /// SQLite: absolute path of the file (resolved by the gateway from the desktop app's token).
+    #[serde(default)]
+    pub file: String,
+    /// SQLite: open read-only and refuse statements that write.
+    #[serde(default)]
+    pub read_only: bool,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -40,6 +46,9 @@ pub(crate) fn failure<T, E>(r: Result<T, E>) -> Result<T, &'static str> {
 }
 impl Connection {
     pub(crate) fn validate(&self) -> Result<(), &'static str> {
+        if self.engine == Engine::Sqlite {
+            return crate::sqlite::validate(self);
+        }
         if self.engine == Engine::Redis {
             let client = redis::Client::open(self.uri.as_str())
                 .map_err(|_| "Invalid Redis connection URI")?;
@@ -84,6 +93,12 @@ pub async fn test(c: Connection) -> Result<ConnectionInfo, &'static str> {
     let started = Instant::now();
     c.validate()?;
     let (server_version, databases) = match c.engine {
+        Engine::Sqlite => {
+            let c = c.clone();
+            tokio::task::spawn_blocking(move || crate::sqlite::info(&c))
+                .await
+                .map_err(|_| FAILED)??
+        }
         Engine::Redis => {
             let client = failure(redis::Client::open(c.uri.as_str()))?;
             let database = client.get_connection_info().redis.db.to_string();

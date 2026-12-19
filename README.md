@@ -15,6 +15,8 @@ Inspect legacy table files (dBASE, FoxPro, Visual FoxPro) and migrate them to My
 
 The files are unsigned, so Windows SmartScreen may display a warning on the first launch: choose **More info → Run anyway**.
 
+The installed app checks GitHub Releases for a new version a few seconds after it starts and every six hours; the sidebar shows the version and **Check for updates**. Nothing is downloaded until you click **Download update**. The update installs when you click **Restart and install** or the next time you quit, keeping the folder chosen at setup. The portable executable cannot replace itself: the sidebar links to the releases page. Installations older than 0.1.7 do not have the updater and need one manual install. Releases must include `latest.yml` and the `.blockmap` next to the installer; the release workflow uploads them.
+
 ## Development
 
 For the first launch, run these commands from the repository root. You need Node.js/npm, Rust/Cargo and a C++ linker; on Windows, install MSVC Build Tools.
@@ -127,7 +129,7 @@ Choose **SQL dump** in the navigation bar to open a UTF-8 plain-text PostgreSQL,
 
 ## SQL editor
 
-Choose **SQL editor** in the navigation bar for native PostgreSQL, MySQL/MariaDB and SQL Server queries. Its layout puts a schema explorer beside the editor and the results, with resizable panes. It includes suggestions while typing with column types, function argument hints and dialect-aware snippets, query tabs, running the statement at the cursor (Ctrl+Enter) or the whole script (Ctrl+Shift+Enter), SQL formatting, execution plans, result-set tabs with a message log, cell selection and copying, editing of table rows through reviewed UPDATE scripts, result filtering/sorting, cell inspection and CSV/JSON export. Rust streams bounded results; the TypeScript grid virtualizes rows and columns. See [SQL_EDITOR.md](SQL_EDITOR.md) for execution semantics, limits and checks.
+Choose **SQL editor** in the navigation bar for native PostgreSQL, MySQL/MariaDB and SQL Server queries. Its layout puts a schema explorer beside the editor and the results, with resizable panes. It includes confirmation before statements that are hard to undo, a read-only connection mode, a context menu in the schema tree, suggestions while typing with column types, function argument hints and dialect-aware snippets, query tabs, running the statement at the cursor (Ctrl+Enter) or the whole script (Ctrl+Shift+Enter), SQL formatting, execution plans, result-set tabs with a message log, cell selection and copying, editing of table rows through reviewed UPDATE scripts, result filtering/sorting, cell inspection and CSV/JSON export. Rust streams bounded results; the TypeScript grid virtualizes rows and columns. See [SQL_EDITOR.md](SQL_EDITOR.md) for execution semantics, limits and checks.
 
 ## Rust data tools
 

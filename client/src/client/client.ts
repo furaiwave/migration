@@ -1,7 +1,12 @@
 import type { ToolsRequest, ToolStatus } from "@/api/data-tools.types";
 import type { GraphqlRequest, GraphqlResponse } from "@/api/graphql.types";
-import type { EditorConnection, QueryReport } from "@/api/sql-editor.types";
+import type {
+  EditorConnectionBody,
+  QueryReport,
+  SqliteConnectionBody,
+} from "@/api/sql-editor.types";
 import { operationLabel } from "@/lib/operationLabel";
+import type { DbfDeletedFilter, DbfEditRow, DbfEditTable, DbfTableBody } from "@/api/dbf-edit.types";
 import type {
   MigrationConnection,
   MigrationObject,
@@ -16,6 +21,7 @@ import type {
 } from "@/api/api.types";
 import { readApiBody } from "@/lib/responseBody";
 import type { NativeSchema } from "@/api/api.types";
+import type { DiagramResult } from "@/lib/erDiagram";
 import type { NativeDiagnostic } from "@/api/api.types";
 import type { NativeServer, DatabaseEngine } from "@/lib/nativeTarget";
 import type {
@@ -56,16 +62,31 @@ export const BUNDLED_APP = API_BASE === "" && !CLOUD_APP;
 
 /** Absolute URL of an API path, for sendBeacon and downloads that bypass apiRequest. */
 export const apiUrl = (path: string) => API_BASE + path;
-export const dataToolsDownloadUrl = (id: string) => API_BASE + "/dbf/tools/jobs/" + encodeURIComponent(id) + "/export";
+export const dataToolsDownloadUrl = (id: string) =>
+  API_BASE + "/dbf/tools/jobs/" + encodeURIComponent(id) + "/export";
 export interface ApiRoutes {
-  "POST /dbf/tools/jobs": { body: { request: ToolsRequest }; response: ToolStatus };
-  "GET /dbf/tools/jobs/:id": { params: { id: string }; body: never; response: ToolStatus };
-  "DELETE /dbf/tools/jobs/:id": { params: { id: string }; body: never; response: ToolStatus };
-  "POST /dbf/tools/integrity": { body: FormData; response: Record<string,unknown> };
+  "POST /dbf/tools/jobs": {
+    body: { request: ToolsRequest };
+    response: ToolStatus;
+  };
+  "GET /dbf/tools/jobs/:id": {
+    params: { id: string };
+    body: never;
+    response: ToolStatus;
+  };
+  "DELETE /dbf/tools/jobs/:id": {
+    params: { id: string };
+    body: never;
+    response: ToolStatus;
+  };
+  "POST /dbf/tools/integrity": {
+    body: FormData;
+    response: Record<string, unknown>;
+  };
   "POST /dbf/graphql": { body: GraphqlRequest; response: GraphqlResponse };
   "GET /dbf/graphql/schema": { body: never; response: string };
   "POST /dbf/native/query": {
-    body: { connection: EditorConnection; sql: string; maxRows: number };
+    body: { connection: EditorConnectionBody; sql: string; maxRows: number };
     response: QueryReport;
   };
 
@@ -96,13 +117,24 @@ export interface ApiRoutes {
     body: never;
     response: RedisImportStatus;
   };
+  "POST /dbf/native/diagram": {
+    body: (
+      | ApiRoutes["POST /dbf/native/test-connection"]["body"]
+      | SqliteConnectionBody
+    ) & { schema?: string };
+    response: DiagramResult;
+  };
   "POST /dbf/native/inspect": {
-    body: ApiRoutes["POST /dbf/native/test-connection"]["body"];
+    body:
+      | ApiRoutes["POST /dbf/native/test-connection"]["body"]
+      | SqliteConnectionBody;
     response: NativeSchema;
   };
 
   "POST /dbf/native/catalog": {
-    body: ApiRoutes["POST /dbf/native/test-connection"]["body"];
+    body:
+      | ApiRoutes["POST /dbf/native/test-connection"]["body"]
+      | SqliteConnectionBody;
     response: ApiRoutes["POST /dbf/native/test-connection"]["response"];
   };
   "POST /dbf/native/diagnose": {
@@ -115,17 +147,19 @@ export interface ApiRoutes {
     response: { servers: NativeServer[]; warnings: string[] };
   };
   "POST /dbf/native/test-connection": {
-    body: {
-      engine: DatabaseEngine;
-      host?: string;
-      port?: number;
-      user?: string;
-      password?: string;
-      database?: string;
-      encrypt?: boolean;
-      trustServerCertificate?: boolean;
-      uri?: string;
-    };
+    body:
+      | SqliteConnectionBody
+      | {
+          engine: DatabaseEngine;
+          host?: string;
+          port?: number;
+          user?: string;
+          password?: string;
+          database?: string;
+          encrypt?: boolean;
+          trustServerCertificate?: boolean;
+          uri?: string;
+        };
     response: MysqlConnectionInfo & { connector: "rust"; elapsedMs?: number };
   };
 
@@ -138,7 +172,7 @@ export interface ApiRoutes {
     response: SqlImportPlan;
   };
   "POST /dbf/session/:id/sql/:dialect/import": {
-    body: SqlConnectionInput & SqlImportOptions;
+    body: (SqlConnectionInput | { file: string }) & SqlImportOptions;
     response: MysqlImportStatus;
   };
   "GET /dbf/sql/:dialect/import/:jobId": {
@@ -148,6 +182,21 @@ export interface ApiRoutes {
   "DELETE /dbf/sql/:dialect/import/:jobId": {
     body: never;
     response: MysqlImportStatus;
+  };
+
+  "POST /dbf/edit/open": { body: DbfTableBody; response: DbfEditTable };
+  "POST /dbf/edit/rows": {
+    body: DbfTableBody & { offset: number; limit: number; search: string; column?: string; deleted: DbfDeletedFilter };
+    response: { total: number; rows: DbfEditRow[] };
+  };
+  "POST /dbf/edit/update": {
+    body: DbfTableBody & { recno: number; version: string; values: Record<string, string> };
+    response: DbfEditRow;
+  };
+  "POST /dbf/edit/append": { body: DbfTableBody & { values: Record<string, string> }; response: DbfEditRow };
+  "POST /dbf/edit/delete": {
+    body: DbfTableBody & { recno: number; version: string; deleted: boolean };
+    response: DbfEditRow;
   };
 
   "POST /dbf/parse-multiple": {

@@ -64,12 +64,15 @@ interface SchemaTreeProps {
   report: StructureReport;
   compact?: boolean;
   renderSelection?: (node: SchemaTreeNode) => ReactNode;
+  /** Right click, Shift+F10 or the menu key on an object or column row; the point is in viewport pixels. */
+  onContextMenu?: (node: SchemaTreeNode, at: { x: number; y: number }, opener: HTMLElement) => void;
 }
 
 export const DatabaseSchemaTree = memo(function DatabaseSchemaTree({
   report,
   compact = false,
   renderSelection,
+  onContextMenu,
 }: SchemaTreeProps) {
   useLanguage();
   const root = useMemo(() => createSchemaTree(report), [report]);
@@ -124,6 +127,13 @@ export const DatabaseSchemaTree = memo(function DatabaseSchemaTree({
     row: VisibleSchemaNode,
     index: number,
   ) => {
+    if (onContextMenu && row.node.object && (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10"))) {
+      event.preventDefault();
+      const box = event.currentTarget.getBoundingClientRect();
+      if (renderSelection) setSelected(row.node.id);
+      onContextMenu(row.node, { x: box.left + 24, y: box.bottom }, event.currentTarget);
+      return;
+    }
     switch (event.key) {
       case "ArrowDown":
         event.preventDefault();
@@ -251,6 +261,17 @@ export const DatabaseSchemaTree = memo(function DatabaseSchemaTree({
                     if (branch) toggle(node.id);
                   }}
                   onKeyDown={(event) => navigate(event, row, index)}
+                  onContextMenu={
+                    onContextMenu && node.object
+                      ? (event) => {
+                          event.preventDefault();
+                          setFocused(node.id);
+                          if (renderSelection) setSelected(node.id);
+                          onContextMenu(node, { x: event.clientX, y: event.clientY }, event.currentTarget);
+                        }
+                      : undefined
+                  }
+                  aria-haspopup={onContextMenu && node.object ? "menu" : undefined}
                 >
                   <ChevronRight
                     aria-hidden="true"

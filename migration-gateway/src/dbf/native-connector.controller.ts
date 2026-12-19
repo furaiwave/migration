@@ -19,7 +19,8 @@ import {
   type NativeEngine,
 } from './native-connector.service';
 export class NativeConnectionDto {
-  @IsIn(['mysql', 'mongo', 'postgres', 'mssql', 'redis']) engine!: NativeEngine;
+  @IsIn(['mysql', 'mongo', 'postgres', 'mssql', 'redis', 'sqlite'])
+  engine!: NativeEngine;
   @IsOptional() @IsString() @MaxLength(255) host?: string;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(65535) port?: number;
   @IsOptional() @IsString() @MaxLength(256) user?: string;
@@ -28,6 +29,8 @@ export class NativeConnectionDto {
   @IsOptional() @IsBoolean() encrypt?: boolean;
   @IsOptional() @IsBoolean() trustServerCertificate?: boolean;
   @IsOptional() @IsString() @MaxLength(8192) uri?: string;
+  @IsOptional() @IsString() @MaxLength(64) file?: string;
+  @IsOptional() @IsBoolean() readOnly?: boolean;
 }
 class NativeQueryDto {
   @IsDefined()
@@ -45,6 +48,9 @@ class NativeQueryDto {
 class NativeEndpointDto {
   @IsString() @MaxLength(255) host!: string;
   @Type(() => Number) @IsInt() @Min(1) @Max(65535) port!: number;
+}
+export class NativeDiagramDto extends NativeConnectionDto {
+  @IsOptional() @IsString() @MaxLength(128) schema?: string;
 }
 @Controller('dbf/native')
 export class NativeConnectorController {
@@ -88,6 +94,12 @@ export class NativeConnectorController {
   @HttpCode(200)
   diagnose(@Body() endpoint: NativeEndpointDto) {
     return this.connector.diagnose(endpoint);
+  }
+  @Post('diagram')
+  @HttpCode(200)
+  diagram(@Body() dto: NativeDiagramDto) {
+    const { schema, ...connection } = dto;
+    return this.connector.diagram(connection, schema);
   }
   @Post('inspect')
   @HttpCode(200)

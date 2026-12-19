@@ -5,6 +5,9 @@ import {
 } from 'mysql2';
 import { Client, types as pgTypes } from 'pg';
 import { serverVersion } from './versions';
+import { sqliteFile } from '../sqlite-files';
+import { nodeSqlite } from '../node-sqlite';
+import { eventLoopTurns } from '../event-loop';
 import type * as Mssql from 'mssql';
 import type {
   MigrationConnection,
@@ -37,6 +40,7 @@ const TIMEOUT = 120_000;
 export async function connectSql(
   input: MigrationConnection,
 ): Promise<SqlConnection> {
+  if (input.engine === 'sqlite') return connectSqlite(input);
   if (input.engine === 'mysql') {
     const db: MysqlConnection = createConnection({
       host: input.host,
@@ -272,6 +276,97 @@ export async function connectSql(
   };
 }
 
+/** SQLite values as the other drivers return them: 64-bit integers as exact text, blobs as Buffers. */
+function sqliteRow(row: Record<string, unknown>): Row {
+  const out = Object.create(null) as Row;
+  for (const [key, value] of Object.entries(row))
+    out[key] =
+      typeof value === 'bigint'
+        ? value.toString()
+        : value instanceof Uint8Array
+          ? Buffer.from(value)
+          : value;
+  return out;
+}
+function sqliteParameter(value: unknown) {
+  return typeof value === 'boolean' ? (value ? 1 : 0) : value;
+}
+/** A SQLite file opened in place through node:sqlite. Statements run synchronously, one at a time. */
+function connectSqlite(input: MigrationConnection): Promise<SqlConnection> {
+  const { path } = sqliteFile(input.file);
+  const { DatabaseSync } = nodeSqlite();
+  const db = new DatabaseSync(path);
+  db.exec('PRAGMA busy_timeout = 5000');
+  // Inserts repeat one statement per row: prepare it once.
+  const statements = new Map<string, ReturnType<typeof db.prepare>>();
+  const prepare = (sql: string) => {
+    let statement = statements.get(sql);
+    if (!statement) {
+      statement = db.prepare(sql);
+      statement.setReadBigInts(true);
+      if (statements.size < 64) statements.set(sql, statement);
+    }
+    return statement;
+  };
+  return Promise.resolve({
+    query: (sql, parameters = []) =>
+      Promise.resolve(
+        prepare(sql)
+          .all(...(parameters.map(sqliteParameter) as never[]))
+          .map((row) => sqliteRow(row as Record<string, unknown>)),
+      ),
+    insert: (sql, parameters) => {
+      const result = prepare(sql).run(
+        ...(parameters.map(sqliteParameter) as never[]),
+      );
+      if (Number(result.changes) !== 1)
+        throw new MigrationError('SQLite did not confirm one inserted row.');
+      return Promise.resolve();
+    },
+    rows: async function* (sql, signal) {
+      // Reading and writing share one loop: these turns let Stop, status and the window through.
+      const turn = eventLoopTurns();
+      for (const row of prepare(sql).iterate()) {
+        signal.throwIfAborted();
+        yield sqliteRow(row);
+        await turn();
+      }
+    },
+    close: () => {
+      if (db.isOpen) db.close();
+      return Promise.resolve();
+    },
+  });
+}
+/** Kinds from SQLite's declared column types (type affinity plus the usual names). */
+export function sqliteKind(declared: string): MigrationColumn['kind'] | null {
+  const type = declared.toLowerCase();
+  if (!type.trim()) return null;
+  if (type.includes('bool')) return 'boolean';
+  if (/datetime|timestamp/.test(type)) return 'datetime';
+  if (/^date\b/.test(type)) return 'date';
+  if (type.includes('json')) return 'json';
+  if (type.includes('int')) return 'integer';
+  if (/char|clob|text/.test(type)) return 'text';
+  if (type.includes('blob')) return 'binary';
+  if (/real|floa|doub/.test(type)) return 'float';
+  if (/dec|num/.test(type)) return 'decimal';
+  return 'text';
+}
+/** Storage types for a SQLite destination. Decimals stay TEXT so no digit is lost to REAL. */
+export function sqliteType(kind: MigrationColumn['kind']): string {
+  switch (kind) {
+    case 'boolean':
+    case 'integer':
+      return 'INTEGER';
+    case 'float':
+      return 'REAL';
+    case 'binary':
+      return 'BLOB';
+    default:
+      return 'TEXT';
+  }
+}
 export function columnFromMetadata(row: Row): MigrationColumn {
   const type = String(row.type).toLowerCase();
   let kind: MigrationColumn['kind'] = 'text';
@@ -316,6 +411,10 @@ export function columnFromMetadata(row: Row): MigrationColumn {
   return column;
 }
 async function sqlVersion(db: SqlConnection, input: MigrationConnection) {
+  if (input.engine === 'sqlite') {
+    const rows = await db.query('SELECT sqlite_version() AS version');
+    return serverVersion('sqlite', rows[0]?.version);
+  }
   const query =
     input.engine === 'mssql'
       ? "SELECT CAST(SERVERPROPERTY('ProductVersion') AS varchar(128)) AS version"
@@ -336,6 +435,7 @@ export class SqlSource implements Source {
   }
   async objects(): Promise<MigrationObject[]> {
     const engine = this.input.engine;
+    if (engine === 'sqlite') return this.sqliteObjects();
     const mysql = engine === 'mysql';
     const rows = await this.db.query(
       `SELECT c.TABLE_SCHEMA AS ${identifier('schema', engine)}, c.TABLE_NAME AS ${identifier('table', engine)},
@@ -366,6 +466,75 @@ export class SqlSource implements Source {
         'More than 1000 source tables; narrow the database before migrating',
       );
     return [...objects.values()];
+  }
+  private async sqliteObjects(): Promise<MigrationObject[]> {
+    const tables = await this.db.query(
+      "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY name",
+    );
+    if (tables.length > 1000)
+      throw new MigrationError(
+        'More than 1000 source tables; narrow the database before migrating',
+      );
+    const objects: MigrationObject[] = [];
+    for (const { name } of tables) {
+      const table = String(name);
+      const columns: MigrationColumn[] = [];
+      const info = await this.db.query(
+        'SELECT name, type, "notnull" AS required, pk FROM pragma_table_xinfo(?) WHERE hidden IN (0, 2, 3) ORDER BY cid',
+        [table],
+      );
+      for (const row of info) {
+        const column = String(row.name);
+        const declared = typeof row.type === 'string' ? row.type : '';
+        const kind =
+          sqliteKind(declared) ?? (await this.sampledKind(table, column));
+        const result: MigrationColumn = {
+          name: column,
+          kind,
+          nullable: String(row.required) === '0',
+        };
+        if (String(row.pk) !== '0') result.primaryKey = true;
+        if (kind === 'integer') result.precision = 19;
+        const size = /\(\s*(\d+)\s*(?:,\s*(\d+)\s*)?\)/.exec(declared);
+        if (kind === 'decimal' && size) {
+          result.precision = Number(size[1]);
+          result.scale = Number(size[2] ?? 0);
+        }
+        columns.push(result);
+      }
+      objects.push({
+        id: JSON.stringify(['main', table]),
+        schema: 'main',
+        name: table,
+        format: 'rows',
+        columns,
+      });
+    }
+    return objects;
+  }
+  /** A column with no declared type: the storage classes of up to 1000 values decide; mixed means text. */
+  private async sampledKind(
+    table: string,
+    column: string,
+  ): Promise<MigrationColumn['kind']> {
+    const name = identifier(column, 'sqlite');
+    const rows = await this.db.query(
+      'SELECT DISTINCT typeof(' +
+        name +
+        ') AS storage FROM (SELECT ' +
+        name +
+        ' FROM ' +
+        identifier(table, 'sqlite') +
+        ' WHERE ' +
+        name +
+        ' IS NOT NULL LIMIT 1000)',
+    );
+    const kinds = new Set(rows.map((row) => String(row.storage)));
+    if (kinds.size === 1 && kinds.has('integer')) return 'integer';
+    if (kinds.size && [...kinds].every((k) => k === 'integer' || k === 'real'))
+      return 'float';
+    if (kinds.size === 1 && kinds.has('blob')) return 'binary';
+    return 'text';
   }
   async *read(object: MigrationObject, signal: AbortSignal) {
     const engine = this.input.engine;
@@ -409,6 +578,14 @@ export class SqlSource implements Source {
         if (!Object.hasOwn(row, column.name) || row[column.name] === undefined)
           throw new MigrationError('A source row is missing a planned column.');
         let value = row[column.name];
+        // SQLite stores by value, not by declaration: a REAL in a decimal or text column
+        // becomes its shortest exact text (CAST AS TEXT would keep only 15 digits).
+        if (
+          engine === 'sqlite' &&
+          typeof value === 'number' &&
+          ['decimal', 'text', 'date', 'datetime', 'json'].includes(column.kind)
+        )
+          value = String(value);
         if (
           column.kind === 'integer' &&
           typeof value === 'number' &&
@@ -477,17 +654,21 @@ export class SqlTarget implements Target {
       }
       const schema = object.targetSchema || this.input.database;
       const markers =
-        engine === 'mysql'
+        engine === 'mysql' || engine === 'sqlite'
           ? ['?', '?']
           : engine === 'postgres'
             ? ['$1', '$2']
             : ['@p0', '@p1'];
       const rows = await this.db.query(
-        'SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA=' +
-          markers[0] +
-          ' AND TABLE_NAME=' +
-          markers[1],
-        [schema, object.targetName],
+        engine === 'sqlite'
+          ? "SELECT name FROM sqlite_schema WHERE type IN ('table','view') AND ? = ? COLLATE NOCASE AND name = ? COLLATE NOCASE"
+          : 'SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA=' +
+              markers[0] +
+              ' AND TABLE_NAME=' +
+              markers[1],
+        engine === 'sqlite'
+          ? [1, 1, object.targetName]
+          : [schema, object.targetName],
       );
       if (rows.length)
         throw new MigrationError(
@@ -516,11 +697,19 @@ export class SqlTarget implements Target {
             (column.nullable ? ' NULL' : ' NOT NULL'),
         )
         .join(',');
+      const keys = object.columns.filter((column) => column.primaryKey);
+      const primaryKey =
+        this.input.engine === 'sqlite' && keys.length
+          ? ',PRIMARY KEY (' +
+            keys.map((key) => identifier(key.name, 'sqlite')).join(',') +
+            ')'
+          : '';
       await this.db.query(
         'CREATE TABLE ' +
           qualified(object, this.input.engine) +
           ' (' +
           columns +
+          primaryKey +
           ')' +
           (this.input.engine === 'mysql'
             ? ' ENGINE=InnoDB DEFAULT CHARSET=utf8mb4'
@@ -548,7 +737,7 @@ export class SqlTarget implements Target {
       return scalarText(value);
     });
     const markers = values.map((_, i) =>
-      engine === 'mysql'
+      engine === 'mysql' || engine === 'sqlite'
         ? '?'
         : engine === 'postgres'
           ? '$' + (i + 1)

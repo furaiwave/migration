@@ -7,7 +7,12 @@ import { logActivity } from "@/lib/activityLog";
 import { Button } from "./ui/button";
 import { DatabaseSchemaTree } from "./DatabaseSchemaTree";
 import type { StructureReport } from "@/lib/schemaTree";
-type Settings = ApiRoutes["POST /dbf/native/inspect"]["body"];
+import type { SqliteConnectionBody } from "@/api/sql-editor.types";
+// Server connections only: SQLite files are browsed in the SQL editor.
+type Settings = Exclude<
+  ApiRoutes["POST /dbf/native/test-connection"]["body"],
+  SqliteConnectionBody
+>;
 const inspect = async (connection: Settings): Promise<StructureReport> => {
   if (connection.engine !== "redis")
     return apiRequest("POST /dbf/native/inspect", { body: connection });
