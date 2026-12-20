@@ -262,12 +262,17 @@ export const REASONS = {
 } as const;
 
 const INDEX_EXTENSIONS = ['.cdx', '.mdx', '.idx', '.ndx', '.ntx', '.nsx'];
-/** Where the key expression starts in single-key index headers. */
-const KEY_AT: Readonly<Record<string, number>> = {
-  '.ntx': 22,
-  '.idx': 16,
-  '.ndx': 24,
-};
+/**
+ * Where the key expression, and the FOR condition when the format has one, start in single-key
+ * index headers: Clipper/Harbour .NTX keep it at 282, FoxPro .IDX at 236, dBASE .NDX has none.
+ */
+const KEY_AT: Readonly<Record<string, { key: number; filter: number | null }>> =
+  {
+    '.ntx': { key: 22, filter: 282 },
+    '.idx': { key: 16, filter: 236 },
+    '.ndx': { key: 24, filter: null },
+  };
+const EXPRESSION = /^[\p{L}\p{N}_ ()+\-*/,.'"!<>=#$&|[\]]+$/u;
 
 /**
  * The memo file with the table's base name, and every index file in the folder that may belong to
@@ -298,11 +303,9 @@ export function siblingsOf(path: string): {
   };
 }
 
-/** Upper-cased names in an index expression, national letters included (ЦЕНА). */
+/** Upper-cased names in an index expression, national letters included (Cyrillic field names too). */
 const identifiers = (expression: string) =>
-  new Set(
-    expression.toLocaleUpperCase().match(/[\p{L}_][\p{L}\p{N}_]*/gu) ?? [],
-  );
+  new Set(expression.toUpperCase().match(/[\p{L}_][\p{L}\p{N}_]*/gu) ?? []);
 
 interface IndexKey {
   readonly name: string;
@@ -322,13 +325,21 @@ function indexKeys(file: string, decoder: TextDecoderLike): IndexKey[] | null {
       }));
     const at = KEY_AT[ext];
     if (at === undefined) return null;
-    const head = readBytes(diskBytes(file), at, 256);
-    const end = head.indexOf(0);
-    if (end <= 0) return null;
-    const expression = decoder.decode(head.subarray(0, end)).trim();
-    if (!/^[\p{L}\p{N}_ ()+\-*/,.'"!<>=#$&|[\]]+$/u.test(expression))
-      return null;
-    return [{ name: basename(file), expression, filter: null }];
+    const source = diskBytes(file);
+    // '' when the header holds no expression there, null when it cannot be read as one.
+    const expressionAt = (offset: number): string | null => {
+      const head = readBytes(source, offset, 256);
+      const end = head.indexOf(0);
+      if (end < 0) return null;
+      const text = decoder.decode(head.subarray(0, end)).trim();
+      return text === '' || EXPRESSION.test(text) ? text : null;
+    };
+    const expression = expressionAt(at.key);
+    if (!expression) return null;
+    // A field named only in the FOR condition still decides which records the index holds.
+    const filter = at.filter === null ? '' : expressionAt(at.filter);
+    if (filter === null) return null;
+    return [{ name: basename(file), expression, filter: filter || null }];
   } catch {
     return null;
   }
@@ -450,7 +461,7 @@ export function openTable(
   const fields = descriptors
     .filter((f) => !f.system)
     .map((f): EditableField => {
-      const usedBy = tags.find((t) => uses(t, f.name.toLocaleUpperCase()));
+      const usedBy = tags.find((t) => uses(t, f.name.toUpperCase()));
       const width = BINARY_WIDTH[f.type];
       const writable =
         (isDbase7(typeByte) ? DBASE7_WRITABLE : WRITABLE).has(f.type) &&

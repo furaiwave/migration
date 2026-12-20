@@ -87,6 +87,7 @@ import {
 import {
   applyEdits,
   editTarget,
+  isPlainColumn,
   primaryKeySql,
   updateScript,
 } from "@/lib/sqlEdits";
@@ -1085,8 +1086,12 @@ export default function SqlWorkspace({
       return setEditMessage(
         translate("Editing needs a primary key on {0}.", [path.join(".")]),
       );
+    // A key or edited column must be the table column itself: an alias such as
+    // `parent_id AS id` would otherwise find (and change) another row.
     const index = (name: string) =>
-      shownSet.columns.findIndex((c) => sameName(c.name, name));
+      shownSet.columns.findIndex(
+        (c) => sameName(c.name, name) && isPlainColumn(target, c.name),
+      );
     const missing = keyNames.filter((name) => index(name) < 0);
     if (missing.length)
       return setEditMessage(
@@ -1099,7 +1104,10 @@ export default function SqlWorkspace({
       : shownSet.columns.map((c) => c.name);
     const editableColumns = new Set(
       shownSet.columns.flatMap((c, i) =>
-        tableColumns.some((name) => sameName(name, c.name)) ? [i] : [],
+        isPlainColumn(target, c.name) &&
+        tableColumns.some((name) => sameName(name, c.name))
+          ? [i]
+          : [],
       ),
     );
     setEditSessions((value) => ({

@@ -42,7 +42,7 @@ A database on the user's computer is reachable from the cloud only through a con
 - A table-file session accepts up to 1 TB (1,000,000,000,000 bytes) of DBF, memo and CDX files combined. Caddy allows an extra 1 MiB of multipart headers on that upload route and keeps the 128 MB limit elsewhere. Uploads stream into the sessions volume. Leave enough disk space for the source files and any concurrent sessions. Incomplete uploads are cleaned up and the gateway rejects an upload after two minutes without data.
 - The activity console keeps the last 2000 browser events and exports .log files. It is not a centralized audit log. Server logs are available through docker compose logs and rotate across three 10 MB files.
 
-To update, wait for imports to finish, then run docker compose build and docker compose up -d. Sessions are preserved. Do not use docker compose down -v when you want to retain data: -v deletes volumes.
+To update, wait for imports to finish, then run docker compose build and docker compose up -d (with APP_IMAGE: change the version, then docker compose pull app and docker compose up -d --no-build). Sessions are preserved. Do not use docker compose down -v when you want to retain data: -v deletes volumes.
 
 Back up sessions after completing imports:
 
@@ -53,6 +53,23 @@ docker compose start app
 ~~~
 
 The archive contains source source data. Restrict access to it and verify restore procedures on a separate instance.
+
+## Released images
+
+Every release also publishes the image to GitHub Container Registry, built and tested by CI, so the VPS does not need to compile Rust. Set the version in .env:
+
+~~~sh
+APP_IMAGE=ghcr.io/furaiwave/migration:0.2.0
+~~~
+
+Then start or update with:
+
+~~~sh
+docker compose pull app
+docker compose up -d --no-build
+~~~
+
+Without APP_IMAGE, Compose builds the image from the repository as before.
 
 ## Web process configuration
 

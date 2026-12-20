@@ -5,6 +5,12 @@ import { quoteIdentifier } from "./sqlEditor";
 export interface EditTarget {
   /** Schema (or database) and table name, as the query names them. */
   path: string[];
+  /**
+   * What the select list makes of the table's columns: `star` when it has * (or t.*), `plain` the
+   * result names of plain column references, `computed` the names of expressions and of columns
+   * renamed by an alias. Only plain columns may key a row or receive an edit.
+   */
+  columns: { star: boolean; plain: string[]; computed: string[] };
 }
 /** Changed values of one result row, by column index; null is SQL NULL. */
 export type RowEdits = ReadonlyMap<number, string | null>;
@@ -27,6 +33,62 @@ function splitPath(text: string): string[] {
   return parts.map(unquote);
 }
 
+/** Splits a select list at its top-level commas. */
+function selectItems(list: string): string[] {
+  const items: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < list.length; i++) {
+    const c = list[i];
+    if (c === "(") depth++;
+    else if (c === ")") depth--;
+    else if (c === "," && depth === 0) {
+      items.push(list.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  items.push(list.slice(start).trim());
+  return items;
+}
+
+const isQuoted = (name: string) => /^["`[]/.test(name);
+const sameIdentifier = (a: string, b: string) =>
+  unquote(a) === unquote(b) || (!isQuoted(a) && !isQuoted(b) && a.toLowerCase() === b.toLowerCase());
+
+const COLUMN_ITEM = new RegExp("^(" + IDENT + "(?:\\s*\\.\\s*" + IDENT + "){0,3})(?:\\s+(?:AS\\s+)?(" + IDENT + "))?$", "iu");
+const STAR_ITEM = new RegExp("^(?:" + IDENT + "\\s*\\.\\s*){0,3}\\*$", "u");
+const ALIAS = new RegExp("\\s(?:AS\\s+)?(" + IDENT + ")$", "iu");
+
+function selectColumns(list: string): EditTarget["columns"] {
+  const columns: EditTarget["columns"] = { star: false, plain: [], computed: [] };
+  for (const item of selectItems(list)) {
+    if (STAR_ITEM.test(item)) {
+      columns.star = true;
+      continue;
+    }
+    const column = COLUMN_ITEM.exec(item);
+    if (column) {
+      const name = splitPath(column[1]).at(-1) ?? "";
+      const source = column[1].match(new RegExp(IDENT, "gu"))?.at(-1) ?? name;
+      if (!column[2] || sameIdentifier(column[2], source)) columns.plain.push(name);
+      else columns.computed.push(unquote(column[2]));
+      continue;
+    }
+    const alias = ALIAS.exec(item);
+    columns.computed.push(alias ? unquote(alias[1]) : item);
+  }
+  return columns;
+}
+
+/** Whether a result column is the table column of the same name, read as it is. */
+export function isPlainColumn(target: EditTarget | null, name: string): boolean {
+  if (!target) return false;
+  const same = (other: string) => other.localeCompare(name, undefined, { sensitivity: "accent" }) === 0;
+  const { star, plain, computed } = target.columns;
+  if (computed.some(same)) return false;
+  return plain.some(same) || star;
+}
+
 /**
  * The single table a SELECT reads, or null for anything else: joins, unions, grouping,
  * subqueries, CTEs, comments or several statements. Null is the safe answer.
@@ -38,7 +100,10 @@ export function editTarget(sql: string): EditTarget | null {
   const from = /\bFROM\s+([\s\S]+?)(?:\s+(?:WHERE|ORDER\s+BY|LIMIT|OFFSET|FETCH|FOR)\b[\s\S]*)?$/i.exec(plain);
   if (!from) return null;
   const clause = new RegExp("^(" + IDENT + "(?:\\s*\\.\\s*" + IDENT + "){0,2})(?:\\s+(?:AS\\s+)?" + IDENT + ")?$", "iu").exec(from[1].trim());
-  return clause ? { path: splitPath(clause[1]) } : null;
+  if (!clause) return null;
+  const list = /^SELECT\s+(?:TOP\s*(?:\(\s*\d+\s*\)|\d+)\s+)?([\s\S]+?)\s+FROM\s/i.exec(plain);
+  if (!list) return null;
+  return { path: splitPath(clause[1]), columns: selectColumns(list[1]) };
 }
 
 /** A string literal the engine reads back as exactly this text. */

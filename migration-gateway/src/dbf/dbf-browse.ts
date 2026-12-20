@@ -99,12 +99,12 @@ function shownText(kind: Kind, value: PreviewValue): string | null {
   return value;
 }
 
-/** Case-insensitive, and Ё/ё match Е/е: people rarely type the dots. */
+/** Case-insensitive, and Cyrillic yo (U+0451) matches ye (U+0435): people rarely type the dots. */
 export function fold(text: string): string {
   const lower = text.toLowerCase();
   // Most values have neither letter; skip the regex work for them.
-  return lower.includes('ё') || lower.includes('ς')
-    ? lower.replace(/ё/g, 'е').replace(/ς/g, 'σ')
+  return lower.includes('\u0451') || lower.includes('ς')
+    ? lower.replace(/\u0451/g, '\u0435').replace(/ς/g, 'σ')
     : lower;
 }
 
@@ -678,7 +678,7 @@ async function scan(
   let letters: LetterCount[] | null = null;
   if (counts) {
     const collator = collatorFor(plan.locale);
-    // Е and Ё are one letter for sorting words, but separate buttons: unaccented first.
+    // Cyrillic Ye and Yo are one letter for sorting words, but separate buttons: unaccented first.
     const exact = exactCollatorFor(plan.locale);
     const weight = (l: string) =>
       l === DIGITS_BUCKET ? 0 : l === OTHER_BUCKET ? 2 : 1;

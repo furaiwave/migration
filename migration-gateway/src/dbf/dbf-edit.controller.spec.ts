@@ -1,7 +1,7 @@
 import type { Server } from 'http';
 import { mkdtempSync, readdirSync } from 'fs';
 import { tmpdir } from 'os';
-import { join } from 'path';
+import { dirname, join } from 'path';
 import { Test } from '@nestjs/testing';
 import { ValidationPipe, type INestApplication } from '@nestjs/common';
 import request from 'supertest';
@@ -159,6 +159,46 @@ describe('DBF editing API', () => {
     await post('open', { file: token });
     await save('6');
     expect(readdirSync(backups)).toHaveLength(2);
+  });
+
+  it('lists a granted folder and edits its tables by name', async () => {
+    const folder = 'dbfdir-' + 'f'.repeat(32);
+    setDbfFiles(
+      {
+        resolve: () => null,
+        resolveFolder: (t) => (t === folder ? { path: dirname(path) } : null),
+      },
+      backups,
+    );
+    const listing = await post('folder', { folder });
+    expect(listing.status).toBe(201);
+    const tables = (listing.body as unknown as { tables: { name: string }[] })
+      .tables;
+    expect(tables.map((t) => t.name)).toContain('SHOP.DBF');
+    expect(JSON.stringify(listing.body)).not.toContain(dirname(path));
+    const table = { folder, table: 'SHOP.DBF' };
+    expect((await post('open', table)).body).toMatchObject({
+      name: 'SHOP.DBF',
+      recordCount: 1,
+    });
+    const [row] = (
+      await post('rows', { ...table, offset: 0, limit: 10, deleted: 'all' })
+    ).body.rows;
+    const saved = await post('update', {
+      ...table,
+      recno: 1,
+      version: row.version,
+      values: { PRICE: '7' },
+    });
+    expect(saved.body.values.PRICE).toBe('7.00');
+    expect((await post('open', { folder, table: '../SHOP.DBF' })).status).toBe(
+      400,
+    );
+    expect(
+      (await post('folder', { folder: 'dbfdir-' + '0'.repeat(32) })).body
+        .message,
+    ).toBe('Invalid DBF folder');
+    expect((await post('folder', { folder: 'C:/' })).status).toBe(400);
   });
 
   it('validates requests', async () => {

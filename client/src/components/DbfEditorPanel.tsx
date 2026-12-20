@@ -1,20 +1,24 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   Archive,
   ChevronLeft,
   ChevronRight,
-  FolderOpen,
+  ExternalLink,
+  FileInput,
+  Folder,
+  FolderPlus,
   Plus,
   RefreshCw,
   Save,
   TableProperties,
   Trash2,
   Undo2,
+  X,
 } from "lucide-react";
 import { translate as t, useLanguage } from "@/i18n";
 import { apiRequest, ApiError } from "@/client/client";
 import { errorMessage } from "@/lib/errors";
-import { desktopBridge, dbfEditAvailable } from "@/lib/desktopBridge";
+import { desktopBridge, dbfEditAvailable, dbfFoldersAvailable } from "@/lib/desktopBridge";
 import { useSessionState } from "@/state/hooks";
 import {
   DBF_CONFLICT,
@@ -22,6 +26,8 @@ import {
   type DbfEditField,
   type DbfEditRow,
   type DbfEditTable,
+  type DbfFolderListing,
+  type DbfTableBody,
 } from "@/api/dbf-edit.types";
 import { Button } from "./ui/button";
 
@@ -61,19 +67,24 @@ function hint(field: DbfEditField): string {
   }
 }
 
-interface FileChoice {
+interface FolderChoice {
   token: string;
   name: string;
 }
 
+/** The open table: one picked in the file dialog, or one inside a saved folder, named by file name. */
+type Source =
+  | { kind: "file"; token: string; name: string }
+  | { kind: "folder"; folder: string; folderName: string; table: string };
+
+const sourceName = (source: Source) =>
+  source.kind === "file" ? source.name : `${source.folderName} / ${source.table}`;
+
 /** Edit records of a .dbf file in place; desktop app only. */
 export default function DbfEditorPanel() {
   useLanguage();
-  const [file, setFile] = useSessionState<FileChoice | null>("dbf.file", null);
+  const [source, setSource] = useSessionState<Source | null>("dbf.source", null);
   const [encoding, setEncoding] = useSessionState("dbf.encoding", "");
-  const [table, setTable] = useState<DbfEditTable | null>(null);
-  const [rows, setRows] = useState<DbfEditRow[]>([]);
-  const [total, setTotal] = useState(0);
   const [offset, setOffset] = useState(0);
   const [search, setSearch] = useState("");
   const [deleted, setDeleted] = useState<DbfDeletedFilter>("all");
@@ -84,36 +95,89 @@ export default function DbfEditorPanel() {
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState("");
 
-  const body = useMemo(
-    () => (file ? { file: file.token, ...(encoding ? { encoding } : {}) } : null),
-    [file, encoding],
-  );
+  const body = useMemo<DbfTableBody | null>(() => {
+    if (!source) return null;
+    const code = encoding ? { encoding } : {};
+    return source.kind === "file"
+      ? { file: source.token, ...code }
+      : { folder: source.folder, table: source.table, ...code };
+  }, [source, encoding]);
 
-  const load = useCallback(async () => {
+  // The table and its records belong to the request they were read for, so another table's fields
+  // or rows are never shown, even for a moment, while the next one loads.
+  const [opened, setOpened] = useState<{ body: DbfTableBody; table: DbfEditTable } | null>(null);
+  const [page, setPage] = useState<{ body: DbfTableBody; rows: DbfEditRow[]; total: number } | null>(null);
+  const table = opened && opened.body === body ? opened.table : null;
+  const rows = useMemo(() => (page && page.body === body ? page.rows : []), [page, body]);
+  const total = page && page.body === body ? page.total : 0;
+  const setRows = (update: (rows: DbfEditRow[]) => DbfEditRow[]) =>
+    setPage((current) => (current ? { ...current, rows: update(current.rows) } : current));
+  const setTotal = (update: (total: number) => number) =>
+    setPage((current) => (current ? { ...current, total: update(current.total) } : current));
+
+  // Answers that arrive after a newer request was sent are dropped.
+  const openRequest = useRef(0);
+  const rowsRequest = useRef(0);
+
+  // Opening reads the table description and starts an editing session (its first change is backed
+  // up), so it runs only when another table or code page is chosen, never for paging or searching.
+  const openTable = useCallback(async () => {
     if (!body) return;
+    const request = ++openRequest.current;
+    // Records still being read for the previous table must not touch this one (busy flag, errors).
+    rowsRequest.current++;
     setBusy(true);
     setError("");
     try {
-      const opened = await apiRequest("POST /dbf/edit/open", { body });
-      const page = await apiRequest("POST /dbf/edit/rows", {
-        body: { ...body, offset, limit: PAGE, search, deleted },
-      });
-      setTable(opened);
-      setRows(page.rows);
-      setTotal(page.total);
+      const described = await apiRequest("POST /dbf/edit/open", { body });
+      if (request === openRequest.current) setOpened({ body, table: described });
     } catch (err) {
-      setTable(null);
-      setRows([]);
-      setError(t(errorMessage(err)));
+      if (request === openRequest.current) setError(t(errorMessage(err)));
     } finally {
-      setBusy(false);
+      if (request === openRequest.current) setBusy(false);
     }
-  }, [body, offset, search, deleted]);
+  }, [body]);
 
   useEffect(() => {
-    const timer = setTimeout(() => void load(), search ? 250 : 0);
+    const timer = setTimeout(() => void openTable(), 0);
     return () => clearTimeout(timer);
-  }, [load, search]);
+  }, [openTable]);
+
+  const loadRows = useCallback(async () => {
+    if (!body || !table) return;
+    const request = ++rowsRequest.current;
+    setBusy(true);
+    setError("");
+    try {
+      const answer = await apiRequest("POST /dbf/edit/rows", {
+        body: { ...body, offset, limit: PAGE, search, deleted },
+      });
+      if (request === rowsRequest.current) setPage({ body, rows: answer.rows, total: answer.total });
+    } catch (err) {
+      if (request === rowsRequest.current) {
+        setPage(null);
+        setError(t(errorMessage(err)));
+      }
+    } finally {
+      if (request === rowsRequest.current) setBusy(false);
+    }
+  }, [body, table, offset, search, deleted]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => void loadRows(), search ? 250 : 0);
+    return () => clearTimeout(timer);
+  }, [loadRows, search]);
+
+  /** Shows another table from the first page, with no record selected. */
+  const show = (next: Source) => {
+    setSource(next);
+    setEncoding("");
+    setOffset(0);
+    setSearch("");
+    setSelected(null);
+    setSaved("");
+    setError("");
+  };
 
   if (!dbfEditAvailable())
     return (
@@ -127,12 +191,7 @@ export default function DbfEditorPanel() {
 
   const open = async () => {
     const choice = await desktopBridge()?.files?.openDbf?.();
-    if (!choice) return;
-    setFile(choice);
-    setEncoding("");
-    setOffset(0);
-    setSelected(null);
-    setSaved("");
+    if (choice) show({ kind: "file", token: choice.token, name: choice.name });
   };
 
   const select = (row: DbfEditRow | "new") => {
@@ -217,7 +276,7 @@ export default function DbfEditorPanel() {
 
   const reload = async () => {
     const recno = selected && selected !== "new" ? selected.recno : null;
-    await load();
+    await loadRows();
     setConflict(false);
     setError("");
     if (recno !== null && body) {
@@ -231,10 +290,22 @@ export default function DbfEditorPanel() {
 
   const fields = table?.fields ?? [];
   const last = Math.min(offset + rows.length, total);
+  const openSource = source?.kind === "folder" ? source : null;
 
   return (
     <section className="grid min-w-0 gap-4" data-dbf-editor>
       <Intro />
+      <div className={dbfFoldersAvailable() ? "grid min-w-0 items-start gap-4 lg:grid-cols-[16rem_minmax(0,1fr)]" : "grid min-w-0"}>
+      {dbfFoldersAvailable() && (
+        <FolderSources
+          open={openSource ? { folder: openSource.folder, table: openSource.table } : null}
+          onOpen={(folder, table) => show({ kind: "folder", folder: folder.token, folderName: folder.name, table })}
+          onForget={(token) => {
+            if (openSource?.folder === token) setSource(null);
+          }}
+        />
+      )}
+      <div className="grid min-w-0 content-start gap-4">
       <p className="border-l-2 border-primary pl-3 text-sm">
         {t("Changes are written straight into the file. A backup is made before the first change.")}{" "}
         {t("Close this record in the program that owns the table first: if that program has it open, its save will overwrite your change.")}
@@ -246,14 +317,14 @@ export default function DbfEditorPanel() {
       )}
       <div className="flex flex-wrap items-center gap-2">
         <Button type="button" variant="outline" size="sm" onClick={() => void open()}>
-          <FolderOpen />
+          <FileInput />
           {t("Open DBF…")}
         </Button>
         <Button type="button" variant="outline" size="sm" onClick={() => void desktopBridge()?.files?.showDbfBackups?.()}>
           <Archive />
           {t("Show backups")}
         </Button>
-        {file && <strong className="truncate text-sm" data-dbf-file>{file.name}</strong>}
+        {source && <strong className="truncate text-sm" data-dbf-file>{sourceName(source)}</strong>}
         {table && (
           <label className="flex items-center gap-2 text-sm">
             {t("Code page")}
@@ -439,6 +510,8 @@ export default function DbfEditorPanel() {
           )}
         </div>
       )}
+      </div>
+      </div>
     </section>
   );
 }
@@ -454,5 +527,210 @@ function Intro() {
         <p className="workspace-description">{t("Fix values, add and delete records right in a .dbf file.")}</p>
       </div>
     </header>
+  );
+}
+
+/**
+ * Folders of DBF tables, kept by the desktop app like connections: pick the folder the tables are
+ * saved to once, then open any table inside it. The list follows the folder: tables saved there
+ * later show on Refresh or when the window comes back into focus.
+ */
+function FolderSources({
+  open,
+  onOpen,
+  onForget,
+}: {
+  open: { folder: string; table: string } | null;
+  onOpen: (folder: FolderChoice, table: string) => void;
+  onForget: (token: string) => void;
+}) {
+  const bridge = desktopBridge()?.files;
+  const [folders, setFolders] = useState<FolderChoice[]>([]);
+  const [chosen, setChosen] = useSessionState<string | null>("dbf.folder", null);
+  const [listing, setListing] = useState<{ folder: string; data: DbfFolderListing } | null>(null);
+  const [listingError, setListingError] = useState<{ folder: string; message: string } | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [filter, setFilter] = useState("");
+  const request = useRef(0);
+
+  // A folder removed from the list (here or in another window) falls back to the first one.
+  const current = folders.find((f) => f.token === chosen) ?? folders[0] ?? null;
+  const tables = listing && current && listing.folder === current.token ? listing.data.tables : null;
+  const failure = listingError && current && listingError.folder === current.token ? listingError.message : "";
+
+  const loadFolders = useCallback(async () => {
+    try {
+      setFolders((await desktopBridge()?.files?.listDbfFolders?.()) ?? []);
+    } catch (err) {
+      setListingError({ folder: "", message: t(errorMessage(err)) });
+    }
+  }, []);
+
+  useEffect(() => {
+    const timer = setTimeout(() => void loadFolders(), 0);
+    return () => clearTimeout(timer);
+  }, [loadFolders]);
+
+  const token = current?.token ?? null;
+  const loadTables = useCallback(async () => {
+    if (!token) return;
+    const sent = ++request.current;
+    setLoading(true);
+    try {
+      const data = await apiRequest("POST /dbf/edit/folder", { body: { folder: token } });
+      if (sent !== request.current) return;
+      setListing({ folder: token, data });
+      setListingError(null);
+    } catch (err) {
+      if (sent !== request.current) return;
+      setListing(null);
+      setListingError({ folder: token, message: t(errorMessage(err)) });
+    } finally {
+      if (sent === request.current) setLoading(false);
+    }
+  }, [token]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => void loadTables(), 0);
+    const refresh = () => void loadTables();
+    window.addEventListener("focus", refresh);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("focus", refresh);
+    };
+  }, [loadTables]);
+
+  const choose = (folder: FolderChoice) => {
+    setFilter("");
+    if (folder.token === token) void loadTables();
+    else setChosen(folder.token);
+  };
+
+  const add = async () => {
+    const folder = await bridge?.addDbfFolder?.();
+    if (!folder) return;
+    await loadFolders();
+    setFilter("");
+    setChosen(folder.token);
+  };
+
+  const forget = async (folder: FolderChoice) => {
+    await bridge?.forgetDbfFolder?.(folder.token);
+    onForget(folder.token);
+    if (chosen === folder.token) setChosen(null);
+    await loadFolders();
+  };
+
+  const showFolder = async (folder: FolderChoice) => {
+    try {
+      await bridge?.showDbfFolder?.(folder.token);
+    } catch (err) {
+      setListingError({ folder: folder.token, message: t(errorMessage(err)) });
+    }
+  };
+
+  // The filter box shows only for long lists; a filter typed earlier must not hide tables once the
+  // box is gone (after Refresh, or when removing a folder brings up a shorter one).
+  const filterable = !!tables && tables.length > 8;
+  const needle = filterable ? filter.trim().toLocaleLowerCase() : "";
+  const shown = tables?.filter((table) => !needle || table.name.toLocaleLowerCase().includes(needle)) ?? [];
+
+  return (
+    <aside className="grid min-w-0 content-start gap-3 border bg-card p-3" data-dbf-sources aria-label={t("DBF folders")}>
+      <div className="flex items-center justify-between gap-2">
+        <h3 className="text-sm font-semibold">{t("DBF folders")}</h3>
+        <Button type="button" variant="outline" size="sm" onClick={() => void add()}>
+          <FolderPlus />
+          {t("Add folder…")}
+        </Button>
+      </div>
+      {folders.length === 0 && (
+        <p className="text-xs text-muted-foreground">
+          {t("Add the folder your .dbf tables are saved in. The app remembers it and lists every table inside.")}
+        </p>
+      )}
+      {folders.length > 0 && (
+        <ul className="grid gap-1">
+          {folders.map((folder) => (
+            <li key={folder.token}>
+              <button
+                type="button"
+                data-dbf-folder={folder.token}
+                aria-current={folder.token === token || undefined}
+                className="flex w-full items-center gap-2 border border-transparent px-2 py-1 text-left text-sm hover:bg-muted aria-[current=true]:border-primary aria-[current=true]:bg-muted"
+                onClick={() => choose(folder)}
+              >
+                <Folder className="size-4 shrink-0" />
+                <span className="truncate">{folder.name}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {current && (
+        <div className="grid min-w-0 gap-2 border-t pt-3">
+          <div className="flex items-center justify-between gap-1">
+            <span className="truncate text-xs font-semibold uppercase text-muted-foreground">
+              {t("Tables in {0}", [current.name])}
+            </span>
+            <span className="flex shrink-0">
+              <Button type="button" variant="ghost" size="icon-xs" aria-label={t("Refresh tables")} title={t("Refresh tables")} disabled={loading} onClick={() => void loadTables()}>
+                <RefreshCw />
+              </Button>
+              <Button type="button" variant="ghost" size="icon-xs" aria-label={t("Show folder")} title={t("Show folder")} onClick={() => void showFolder(current)}>
+                <ExternalLink />
+              </Button>
+              <Button type="button" variant="ghost" size="icon-xs" aria-label={t("Remove folder from the list")} title={t("Remove folder from the list")} onClick={() => void forget(current)}>
+                <X />
+              </Button>
+            </span>
+          </div>
+          {failure && (
+            <p role="alert" className="text-xs text-destructive">
+              {failure}
+            </p>
+          )}
+          {filterable && (
+            <input
+              className="h-8 border bg-background px-2 text-sm"
+              type="search"
+              placeholder={t("Filter tables")}
+              aria-label={t("Filter tables")}
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+            />
+          )}
+          {tables && tables.length === 0 && (
+            <p className="text-xs text-muted-foreground">
+              {t("No .dbf tables in this folder yet. Save tables here, then press Refresh.")}
+            </p>
+          )}
+          {shown.length > 0 && (
+            <ul className="grid max-h-[55vh] gap-px overflow-auto">
+              {shown.map((table) => {
+                const isOpen = open?.folder === current.token && open.table === table.name;
+                return (
+                  <li key={table.name}>
+                    <button
+                      type="button"
+                      data-dbf-table={table.name}
+                      aria-current={isOpen || undefined}
+                      title={table.records === null ? t("Not a readable DBF table") : undefined}
+                      className="flex w-full items-center justify-between gap-2 px-2 py-1 text-left text-sm hover:bg-muted aria-[current=true]:bg-primary aria-[current=true]:text-primary-foreground"
+                      onClick={() => onOpen(current, table.name)}
+                    >
+                      <span className="truncate font-mono text-xs">{table.name}</span>
+                      <span className="shrink-0 text-xs tabular-nums opacity-70">
+                        {table.records === null ? "?" : table.records.toLocaleString()}
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+      )}
+    </aside>
   );
 }

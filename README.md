@@ -37,7 +37,20 @@ The Rust connector runs as a gateway child process for each request, so it does 
 | `migration-gateway` | NestJS API — `npm run start:dev` |
 | `desktop` | Electron application — `npm run build`, `npm start`; installer — `npm run dist` |
 
-To publish a new downloadable version, run `git tag v0.1.7 && git push origin v0.1.7`. GitHub Actions builds the installer and publishes the release.
+## CI/CD
+
+**CI** (`.github/workflows/ci.yml`) runs on every push to `main`, on every pull request and by hand. On Linux it checks that every part has the same version, lints, builds and tests the API and the client (including the Rust connector the API tests call), builds the web image (which runs the Rust tests), validates the Compose and Caddy configuration, and smoke-tests the image read-only and against a real Redis. On Windows it runs the Rust tests (record locks), the desktop unit tests, builds the desktop app and runs its end-to-end tests and every client browser test in Edge.
+
+**Releases** (`.github/workflows/release.yml`) run all of CI first and publish only when it passes:
+
+~~~sh
+node scripts/version.mjs 0.2.1        # one version in every package.json, lock file and Cargo.toml
+git commit -am "Version 0.2.1"
+git tag v0.2.1
+git push origin main v0.2.1
+~~~
+
+The tag must match that version (`node scripts/version.mjs --check v0.2.1`), or nothing is published. The release then attaches the installer, the portable executable, `latest.yml` and the block map to a GitHub release (installed copies update from it), and pushes the web image to `ghcr.io/furaiwave/migration` tagged `0.2.1`, `0.2` and `latest` (see [DEPLOYMENT.md](DEPLOYMENT.md)). Running **Release** by hand from the Actions tab only checks and builds: the installer is attached to the run, and nothing is published.
 
 ## Interface language
 
@@ -130,6 +143,10 @@ Choose **SQL dump** in the navigation bar to open a UTF-8 plain-text PostgreSQL,
 ## SQL editor
 
 Choose **SQL editor** in the navigation bar for native PostgreSQL, MySQL/MariaDB and SQL Server queries. Its layout puts a schema explorer beside the editor and the results, with resizable panes. It includes confirmation before statements that are hard to undo, a read-only connection mode, a context menu in the schema tree, suggestions while typing with column types, function argument hints and dialect-aware snippets, query tabs, running the statement at the cursor (Ctrl+Enter) or the whole script (Ctrl+Shift+Enter), SQL formatting, execution plans, result-set tabs with a message log, cell selection and copying, editing of table rows through reviewed UPDATE scripts, result filtering/sorting, cell inspection and CSV/JSON export. Rust streams bounded results; the TypeScript grid virtualizes rows and columns. See [SQL_EDITOR.md](SQL_EDITOR.md) for execution semantics, limits and checks.
+
+## DBF editor (desktop app)
+
+Choose **DBF editor** to fix values, add records and mark records deleted right in a `.dbf` file. Use **Add folder…** to choose the folder your tables are saved in (the dialog can also create a new one). The app keeps the folder like a connection, across restarts, and lists every `.dbf` table directly inside it with its record count. Tables saved there later appear after **Refresh** or when you return to the window. Click a table to open it. **Open DBF…** still opens a single file from anywhere. The page only holds tokens for folders and files; the desktop app maps them to paths, and a table is opened by its file name inside the folder, never by a path. Removing a folder from the list leaves its files alone. The first change in each editing session copies the table, its memo and its indexes to the backup folder (**Show backups**). Searching and paging do not start a new session.
 
 ## Rust data tools
 

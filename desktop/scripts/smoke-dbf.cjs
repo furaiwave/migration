@@ -15,6 +15,9 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'data-migrator-dbf-e2e-'))
 const backups = path.join(dir, 'backups')
 const tablePath = path.join(dir, 'ORDERS.DBF')
 const token = 'dbf-' + '3'.repeat(32)
+// A folder of tables kept like a connection: GOODS.DBF is opened from it by name.
+const shop = path.join(dir, 'shop')
+const folderToken = 'dbfdir-' + '4'.repeat(32)
 const cp866 = (text) => Buffer.from([...text].map((c) => { const code = c.codePointAt(0); return code < 0x80 ? code : code >= 0x410 && code <= 0x43f ? 0x80 + code - 0x410 : 0xe0 + code - 0x440 }))
 const FIELDS = [['NAME', 'C', 12, 0], ['AMOUNT', 'N', 8, 2], ['PAID', 'L', 1, 0]]
 const HEADER = 32 + FIELDS.length * 32 + 1, RECORD = 1 + 12 + 8 + 1
@@ -31,6 +34,9 @@ function table(records) {
 }
 const original = table([[cp866('Чай'), Buffer.from('    3.50'), Buffer.from('T')], [cp866('Кава'), Buffer.from('   12.00'), Buffer.from('F')]])
 fs.writeFileSync(tablePath, original)
+fs.mkdirSync(shop)
+fs.writeFileSync(path.join(shop, 'GOODS.DBF'), original)
+fs.writeFileSync(path.join(shop, 'README.TXT'), 'not a table')
 const record = (file, recno) => file.subarray(HEADER + (recno - 1) * RECORD, HEADER + recno * RECORD)
 
 async function main() {
@@ -39,7 +45,10 @@ async function main() {
   const host = await startApp({
     clientDir: path.join(app, 'client'),
     preferredPort: 0,
-    dbfFiles: { resolve: (t) => (t === token ? { path: tablePath } : null) },
+    dbfFiles: {
+      resolve: (t) => (t === token ? { path: tablePath } : null),
+      resolveFolder: (t) => (t === folderToken ? { path: shop } : null),
+    },
     dbfBackupRoot: backups,
   })
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'data-migrator-dbf-browser-'))
@@ -82,7 +91,7 @@ async function main() {
     const state = "async()=>({status:'unsupported',current:'0'})"
     await send('Runtime.enable'); await send('Page.enable')
     await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false })
-    await send('Page.addScriptToEvaluateOnNewDocument', { source: "localStorage.setItem('dbf-inspector:language:v2','en');window.dataMigratorDesktop={updates:{get:" + state + ',check:' + state + ',download:' + state + ',install:' + state + ",onChange:()=>()=>{}},files:{openSqlite:async()=>null,createSqlite:async()=>null,openDbf:async()=>({token:'" + token + "',name:'ORDERS.DBF'}),showDbfBackups:async()=>{}}};" })
+    await send('Page.addScriptToEvaluateOnNewDocument', { source: "localStorage.setItem('dbf-inspector:language:v2','en');window.dataMigratorDesktop={updates:{get:" + state + ',check:' + state + ',download:' + state + ',install:' + state + ",onChange:()=>()=>{}},files:{openSqlite:async()=>null,createSqlite:async()=>null,openDbf:async()=>({token:'" + token + "',name:'ORDERS.DBF'}),showDbfBackups:async()=>{},listDbfFolders:async()=>[{token:'" + folderToken + "',name:'shop'}],addDbfFolder:async()=>null,showDbfFolder:async()=>{},forgetDbfFolder:async()=>true}};" })
     const type = (field, value) => evaluate("(() => { const input = document.querySelector('[data-dbf-field=" + field + "] input'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, " + JSON.stringify(value) + "); input.dispatchEvent(new Event('input', { bubbles: true })); })()")
     const status = (text) => waitFor("document.querySelector('[data-dbf-form] [role=status]')?.textContent === " + JSON.stringify(text))
 
@@ -97,6 +106,13 @@ async function main() {
     await type('AMOUNT', '4.25')
     await evaluate("document.querySelector('[data-dbf-form]').requestSubmit()")
     await status('Saved to the file')
+
+    // Searching reads records again; it must not start a new editing session (and a second backup).
+    const search = (value) => evaluate("(() => { const input = document.querySelector('[data-dbf-editor] input[type=search]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, " + JSON.stringify(value) + "); input.dispatchEvent(new Event('input', { bubbles: true })); })()")
+    await search('Кава')
+    await waitFor("document.querySelectorAll('[data-dbf-row]').length === 1")
+    await search('')
+    await waitFor("document.querySelectorAll('[data-dbf-row]').length === 2")
 
     // Mark the second record deleted.
     await evaluate("document.querySelector('[data-dbf-row=\"2\"]').click()")
@@ -122,11 +138,30 @@ async function main() {
     const today = new Date()
     assert.deepEqual([...file.subarray(1, 4)], [today.getFullYear() - 1900, today.getMonth() + 1, today.getDate()])
     assert.deepEqual(file.subarray(8, HEADER), original.subarray(8, HEADER))
-    const [folder] = fs.readdirSync(backups)
+    const made = fs.readdirSync(backups)
+    assert.equal(made.length, 1, 'one backup for one editing session: ' + made.join(', '))
+    const [folder] = made
     assert.match(folder, /^\d{8}-\d{6}-ORDERS\.DBF$/)
     assert.deepEqual(fs.readFileSync(path.join(backups, folder, 'ORDERS.DBF')), original)
     assert.deepEqual(errors, [])
     console.log('PASS: the desktop build edits, deletes and adds DBF records in place, in the table code page, after a backup.')
+
+    // The saved folder lists its tables only; a table opens by name and is edited in place.
+    await waitFor("document.querySelectorAll('[data-dbf-table]').length === 1 && !!document.querySelector('[data-dbf-table=\"GOODS.DBF\"]')")
+    assert.ok(await evaluate("document.querySelector('[data-dbf-table=\"GOODS.DBF\"]').textContent.includes('2')"), 'record count from the header')
+    await evaluate("document.querySelector('[data-dbf-table=\"GOODS.DBF\"]').click()")
+    await waitFor("document.querySelector('[data-dbf-file]')?.textContent === 'shop / GOODS.DBF' && document.querySelectorAll('[data-dbf-row]').length === 2")
+    await evaluate("document.querySelector('[data-dbf-row=\"2\"]').click()")
+    await waitFor("document.querySelector('[data-dbf-form] h3')?.textContent.includes('Record 2')")
+    await type('AMOUNT', '15')
+    await evaluate("document.querySelector('[data-dbf-form]').requestSubmit()")
+    await status('Saved to the file')
+    const goods = fs.readFileSync(path.join(shop, 'GOODS.DBF'))
+    assert.deepEqual(record(goods, 2), Buffer.concat([record(original, 2).subarray(0, 13), Buffer.from('   15.00F')]))
+    assert.deepEqual(record(goods, 1), record(original, 1))
+    assert.ok(fs.readdirSync(backups).some((name) => /^\d{8}-\d{6}-GOODS\.DBF$/.test(name)), 'the folder table is backed up first')
+    assert.deepEqual(errors, [])
+    console.log('PASS: a saved folder lists its tables, and one opened by name is edited in place after a backup.')
   } finally {
     if (socket) socket.close()
     browser.kill()

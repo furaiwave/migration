@@ -6,7 +6,13 @@ import type {
   SqliteConnectionBody,
 } from "@/api/sql-editor.types";
 import { operationLabel } from "@/lib/operationLabel";
-import type { DbfDeletedFilter, DbfEditRow, DbfEditTable, DbfTableBody } from "@/api/dbf-edit.types";
+import type {
+  DbfDeletedFilter,
+  DbfEditRow,
+  DbfEditTable,
+  DbfFolderListing,
+  DbfTableBody,
+} from "@/api/dbf-edit.types";
 import type {
   MigrationConnection,
   MigrationObject,
@@ -184,6 +190,7 @@ export interface ApiRoutes {
     response: MysqlImportStatus;
   };
 
+  "POST /dbf/edit/folder": { body: { folder: string }; response: DbfFolderListing };
   "POST /dbf/edit/open": { body: DbfTableBody; response: DbfEditTable };
   "POST /dbf/edit/rows": {
     body: DbfTableBody & { offset: number; limit: number; search: string; column?: string; deleted: DbfDeletedFilter };

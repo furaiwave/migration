@@ -390,6 +390,40 @@ describe('backups', () => {
     expect(readdirSync(backups)).toHaveLength(1);
   });
 
+  it('makes one backup for changes that arrive together, and refuses neither', async () => {
+    const path = writeTable('P.DBF', people);
+    const before = readFileSync(path);
+    await Promise.all([
+      updateRecord(path, {
+        recno: 1,
+        version: sha1(recordBytes(before, 1)),
+        values: { AMOUNT: '5' },
+      }),
+      updateRecord(path, {
+        recno: 3,
+        version: sha1(recordBytes(before, 3)),
+        values: { AMOUNT: '7' },
+      }),
+    ]);
+    const folders = readdirSync(backups);
+    expect(folders).toHaveLength(1);
+    expect(
+      readFileSync(join(backups, folders[0], 'P.DBF')).equals(before),
+    ).toBe(true);
+  });
+
+  it('gives same-named tables of two folders a backup each, even in the same second', async () => {
+    const first = writeTable('P.DBF', people);
+    const second = writeTable('P.DBF', people);
+    const version = sha1(recordBytes(readFileSync(first), 1));
+    await Promise.all(
+      [first, second].map((path) =>
+        updateRecord(path, { recno: 1, version, values: { AMOUNT: '9' } }),
+      ),
+    );
+    expect(readdirSync(backups)).toHaveLength(2);
+  });
+
   it('refuses to write when the backup cannot be made', async () => {
     const blocker = join(mkdtempSync(join(tmpdir(), 'dbf-blocked-')), 'file');
     writeFileSync(blocker, '');

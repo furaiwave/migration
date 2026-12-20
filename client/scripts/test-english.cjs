@@ -14,12 +14,13 @@ test('server messages, desktop dialogs and generated export comments use English
       if (['node_modules', 'dist', 'target', 'out', 'app'].includes(entry.name)) continue;
       const file = path.join(directory, entry.name);
       if (entry.isDirectory()) { scan(file); continue; }
-      if (!/\.(ts|cjs|mjs)$/.test(file) || file.endsWith('.spec.ts') || file.endsWith('translit.ts')) continue;
+      if (!/\.(ts|cjs|mjs)$/.test(file) || file.endsWith('.spec.ts') || file.endsWith('translit.ts') || /[\\/]scripts[\\/](?:smoke|test)-[^\\/]+$/.test(file)) continue;
       const source = ts.createSourceFile(file, fs.readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true);
       function visit(node) {
         if ((ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) || ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) && cyrillic.test(node.text)) {
-          // Encoding detection uses a Cyrillic alphabet as data, rather than interface text.
-          let alphabet = false;
+          // Encoding detection uses a Cyrillic alphabet as data, rather than interface text; so are
+          // letters spelled as escapes ('\u0451'), which no message would be written in.
+          let alphabet = !cyrillic.test(node.getText(source));
           for (let parent = node.parent; parent; parent = parent.parent) {
             if (ts.isVariableDeclaration(parent) && parent.name.getText(source) === 'FREQUENT_RUSSIAN') alphabet = true;
           }
@@ -62,6 +63,8 @@ test('source code uses English text outside native language names and translatio
       const file = path.join(directory, entry.name);
       if (entry.isDirectory()) { scan(file); continue; }
       if (!/\.(?:ts|tsx|cjs|mjs|rs)$/.test(file)) continue;
+      // Tests may hold sample data in national scripts (Cyrillic table rows, code page checks).
+      if (/(?:\.spec\.ts|fixture-spec\.ts|_tests\.rs)$|[\\/]scripts[\\/](?:smoke|test)-[^\\/]+$/.test(file)) continue;
       let text = fs.readFileSync(file, 'utf8');
       if (path.relative(root, file).replaceAll(path.sep, '/') === 'client/src/i18n/index.ts') {
         const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);

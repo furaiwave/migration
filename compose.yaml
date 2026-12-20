@@ -1,6 +1,8 @@
 name: dbf-inspector
 services:
   app:
+    # Built here by default; set APP_IMAGE in .env to run a released image instead (DEPLOYMENT.md).
+    image: ${APP_IMAGE:-data-migrator:local}
     build: .
     restart: unless-stopped
     init: true

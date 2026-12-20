@@ -182,21 +182,38 @@ function readAt(fd: number, position: number, length: number): Buffer {
 }
 
 const backedUp = new Set<string>();
-const keyOf = (path: string) => fs.realpathSync.native(path).toLowerCase();
+/** Backups being made now: a second change in the meantime waits for the same copy. */
+const backingUp = new Map<string, Promise<void>>();
+/** Folds case only where the file system does: CLIENTS.DBF and clients.dbf are two tables on Linux. */
+const keyOf = (path: string) => {
+  const real = fs.realpathSync.native(path);
+  return process.platform === 'win32' || process.platform === 'darwin'
+    ? real.toLowerCase()
+    : real;
+};
 
 /** Opening a table in the editor starts a new editing session: its first change is backed up again. */
 export function startEditing(path: string): void {
   backedUp.delete(keyOf(path));
 }
 
-/** A folder name no earlier backup used, in local time: 20261219-153012-CLIENTS.DBF(-2…). */
-function backupFolder(root: string, name: string): string {
+/**
+ * Creates a folder no earlier backup used, in local time: 20261219-153012-CLIENTS.DBF(-2…). The
+ * folder is created here, so two backups started in the same second never share one.
+ */
+async function backupFolder(root: string, name: string): Promise<string> {
   const now = new Date();
   const two = (n: number) => String(n).padStart(2, '0');
   const stamp = `${now.getFullYear()}${two(now.getMonth() + 1)}${two(now.getDate())}-${two(now.getHours())}${two(now.getMinutes())}${two(now.getSeconds())}`;
+  await fs.promises.mkdir(root, { recursive: true });
   for (let n = 1; ; n++) {
     const folder = join(root, `${stamp}-${name}${n > 1 ? `-${n}` : ''}`);
-    if (!fs.existsSync(folder)) return folder;
+    try {
+      await fs.promises.mkdir(folder);
+      return folder;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    }
   }
 }
 
@@ -207,11 +224,25 @@ function backupFolder(root: string, name: string): string {
 async function ensureBackup(path: string, opened: OpenedTable): Promise<void> {
   const key = keyOf(path);
   if (backedUp.has(key)) return;
+  let pending = backingUp.get(key);
+  if (!pending) {
+    pending = makeBackup(path, opened, key).finally(() =>
+      backingUp.delete(key),
+    );
+    backingUp.set(key, pending);
+  }
+  await pending;
+}
+
+async function makeBackup(
+  path: string,
+  opened: OpenedTable,
+  key: string,
+): Promise<void> {
   const root = dbfBackupRoot();
   try {
     if (!root) throw new Error('no backup folder');
-    const folder = backupFolder(root, basename(path));
-    await fs.promises.mkdir(folder, { recursive: true });
+    const folder = await backupFolder(root, basename(path));
     const { memoFile, indexFiles } = opened.table;
     for (const name of [
       basename(path),

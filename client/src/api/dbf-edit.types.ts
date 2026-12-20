@@ -1,4 +1,5 @@
-// DBF tables edited in place in the desktop app (POST /dbf/edit/*). `file` is the dialog's token.
+// DBF tables edited in place in the desktop app (POST /dbf/edit/*). A table is named by the file
+// dialog's token, or by a saved folder's token and the table's file name inside it.
 export interface DbfEditField {
   name: string;
   type: string;
@@ -30,8 +31,21 @@ export interface DbfEditRow {
   values: Record<string, string | null>;
 }
 export type DbfDeletedFilter = "live" | "deleted" | "all";
-export interface DbfTableBody {
-  file: string;
-  encoding?: string;
+export type DbfTableBody =
+  | { file: string; encoding?: string }
+  | { folder: string; table: string; encoding?: string };
+export interface DbfFolderTable {
+  name: string;
+  size: number;
+  /** ISO time of the last change on disk. */
+  modified: string;
+  /** From the table header; null when the file is not a readable DBF table. */
+  records: number | null;
+  /** A memo file (FPT or DBT) sits beside it. */
+  memo: boolean;
+}
+export interface DbfFolderListing {
+  name: string;
+  tables: DbfFolderTable[];
 }
 export const DBF_CONFLICT = "The record was changed by another program. Reload it.";

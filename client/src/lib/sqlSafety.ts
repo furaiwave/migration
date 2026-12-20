@@ -79,8 +79,48 @@ const WRITES = new Set([
   "INSERT", "UPDATE", "DELETE", "MERGE", "REPLACE", "UPSERT", "CREATE", "ALTER", "DROP", "TRUNCATE", "RENAME",
   "GRANT", "REVOKE", "DENY", "COMMENT", "COPY", "CALL", "EXEC", "EXECUTE", "DO", "VACUUM", "REINDEX", "CLUSTER",
   "REFRESH", "LOCK", "IMPORT", "LOAD", "OPTIMIZE", "ANALYZE", "SECURITY", "BACKUP", "RESTORE", "DBCC", "KILL",
-  "SHUTDOWN", "ATTACH", "DETACH", "REASSIGN", "BULK",
+  "SHUTDOWN", "ATTACH", "DETACH", "REASSIGN", "BULK", "FLUSH", "PURGE", "INSTALL", "UNINSTALL", "REPAIR",
+  "CHECKPOINT", "RECONFIGURE", "ENABLE", "DISABLE",
 ]);
+/** T-SQL control flow: what it runs is in the words that follow. */
+const CONTROL = new Set(["IF", "WHILE", "BEGIN", "ELSE", "END", "TRY", "CATCH", "DECLARE"]);
+/** T-SQL statements that do not change anything; any other first word may be a procedure call. */
+const MSSQL_READS = new Set([
+  "SELECT", "WITH", "SET", "USE", "PRINT", "COMMIT", "ROLLBACK", "SAVE", "WAITFOR", "RAISERROR", "THROW",
+  "FETCH", "OPEN", "CLOSE", "DEALLOCATE", "RETURN", "BREAK", "CONTINUE", "GOTO", "GO", "EXPLAIN",
+]);
+/** Words before UPDATE or DELETE that make it part of another clause, not a statement of its own. */
+const CLAUSE_LEAD = new Set(["FOR", "DO", "KEY", "ON", "BEFORE", "AFTER", "OF", "INSTEAD"]);
+/** Words that start the next statement inside a block, ending the reach of a WHERE search. */
+const NEXT_STATEMENT = new Set([
+  "ELSE", "END", "BEGIN", "IF", "WHILE", "INSERT", "UPDATE", "DELETE", "MERGE", "SELECT", "DROP", "TRUNCATE",
+  "CREATE", "ALTER", "EXEC", "EXECUTE",
+]);
+
+/**
+ * The first hard-to-undo statement anywhere in the words: a DROP or TRUNCATE, or an UPDATE or
+ * DELETE with no WHERE of its own (inside a CTE, an IF branch or a BEGIN … END block).
+ */
+function nestedDanger(words: Word[]): Danger | undefined {
+  for (let k = 0; k < words.length; k++) {
+    const { text, depth } = words[k];
+    const lead = words[k - 1]?.text ?? "";
+    if (text === "DROP" && lead !== "ON") return "drop";
+    if (text === "TRUNCATE") return "truncate";
+    if ((text !== "DELETE" && text !== "UPDATE") || CLAUSE_LEAD.has(lead)) continue;
+    let bounded = false;
+    for (let j = k + 1; j < words.length && words[j].depth >= depth; j++) {
+      if (words[j].depth !== depth) continue;
+      if (words[j].text === "WHERE") {
+        bounded = true;
+        break;
+      }
+      if (NEXT_STATEMENT.has(words[j].text)) break;
+    }
+    if (!bounded) return text === "DELETE" ? "delete-all" : "update-all";
+  }
+  return undefined;
+}
 const EXPLAIN_OPTIONS = new Set(["ANALYZE", "ANALYSE", "VERBOSE", "BUFFERS", "FORMAT", "JSON", "TREE", "TRADITIONAL"]);
 const DATA_CHANGES = new Set(["INSERT", "UPDATE", "DELETE", "MERGE", "REPLACE"]);
 
@@ -95,9 +135,14 @@ function classify(words: Word[], dialect: Dialect): { writes: boolean; danger?: 
   }
   if (first === "WITH") {
     // A data-modifying CTE or a WITH … INSERT/UPDATE/DELETE writes; a plain WITH … SELECT reads.
+    // A CTE that deletes or updates without WHERE empties or rewrites the table like the main statement would.
     const writes = words.some((w) => DATA_CHANGES.has(w.text));
-    const main = top.find((w) => DATA_CHANGES.has(w.text))?.text;
-    return { writes, danger: main ? dangerOf(main, top.slice(top.findIndex((w) => w.text === main))) : undefined };
+    return { writes, danger: writes ? nestedDanger(words) : undefined };
+  }
+  if (CONTROL.has(first)) {
+    // IF … DROP TABLE, BEGIN … DELETE … END: the block writes if anything inside it does.
+    const writes = words.some((w) => WRITES.has(w.text));
+    return { writes, danger: writes ? nestedDanger(words) : undefined };
   }
   if (first === "SELECT") {
     // SELECT … INTO creates a table in PostgreSQL and SQL Server; in MySQL it fills variables or writes a file.
@@ -108,6 +153,8 @@ function classify(words: Word[], dialect: Dialect): { writes: boolean; danger?: 
   }
   if (first === "SET") return { writes: false };
   if (WRITES.has(first)) return { writes: true, danger: dangerOf(first, top) };
+  // In a T-SQL batch a statement may be a bare procedure call (sp_rename 'a', 'b'), which can do anything.
+  if (dialect === "mssql" && !MSSQL_READS.has(first)) return { writes: true };
   return { writes: false };
 }
 

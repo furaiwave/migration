@@ -1,4 +1,4 @@
-// The only bridge between the page and Electron: update status and actions, and SQLite file dialogs.
+// The only bridge between the page and Electron: update status and actions, SQLite and DBF file dialogs, DBF folders.
 const { contextBridge, ipcRenderer } = require('electron')
 
 contextBridge.exposeInMainWorld('dataMigratorDesktop', {
@@ -18,5 +18,9 @@ contextBridge.exposeInMainWorld('dataMigratorDesktop', {
         createSqlite: () => ipcRenderer.invoke('sqlite:create'),
         openDbf: () => ipcRenderer.invoke('dbf:open'),
         showDbfBackups: () => ipcRenderer.invoke('dbf:backups'),
+        addDbfFolder: () => ipcRenderer.invoke('dbf:addFolder'),
+        listDbfFolders: () => ipcRenderer.invoke('dbf:folders'),
+        showDbfFolder: (token) => ipcRenderer.invoke('dbf:showFolder', token),
+        forgetDbfFolder: (token) => ipcRenderer.invoke('dbf:forgetFolder', token),
     },
 })

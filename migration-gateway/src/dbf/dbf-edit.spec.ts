@@ -340,6 +340,24 @@ describe('describeTable', () => {
     expect(table.canAppend).toBe(false);
   });
 
+  it('reads the FOR condition of .NTX and .IDX indexes', () => {
+    const ntx = indexHeader('ntx', 'UPPER(NAME)');
+    ntx.write('ACTIVE .AND. !DELETED()\0', 282, 'latin1');
+    const idx = indexHeader('idx', 'DTOS(BORN)');
+    idx.write('AMOUNT > 0\0', 236, 'latin1');
+    const table = describeTable(
+      writeTable('PEOPLE.DBF', people, { 'CNAME.NTX': ntx, 'BYDATE.IDX': idx }),
+    );
+    expect(table.fields.map((f) => [f.name, f.reason])).toEqual([
+      ['NAME', 'Used by index CNAME.NTX'],
+      ['AMOUNT', 'Used by index BYDATE.IDX'],
+      ['BORN', 'Used by index BYDATE.IDX'],
+      ['ACTIVE', 'Used by index CNAME.NTX'],
+      ['NOTES', 'Memo and binary fields are read-only'],
+    ]);
+    expect(table.canDelete).toBe(false);
+  });
+
   it('makes everything read-only when any index in the folder cannot be read', () => {
     for (const name of ['X.NSX', 'Y.MDX', 'Z.NTX']) {
       const bytes =

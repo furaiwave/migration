@@ -110,6 +110,27 @@ test('only plain single-table SELECTs are editable', () => {
     assert.equal(path(sql), null, sql);
 });
 
+test('only result columns that are plain table columns can key or receive edits', () => {
+  const plain = (sql, name) => edits.isPlainColumn(edits.editTarget(sql), name);
+  // An alias that takes a key column's name must not stand for the key: WHERE id = <parent_id>
+  // would update another row.
+  assert.equal(plain('SELECT parent_id AS id, name FROM tree', 'id'), false);
+  assert.equal(plain('SELECT parent_id id, name FROM tree', 'id'), false);
+  assert.equal(plain('SELECT parent_id AS id, name FROM tree', 'name'), true);
+  assert.equal(plain('SELECT id, upper(name) AS name FROM users', 'name'), false);
+  assert.equal(plain('SELECT id, coalesce(note, \'\') note FROM users', 'note'), false);
+  assert.equal(plain('SELECT id + 0 AS id FROM users', 'id'), false);
+  assert.equal(plain('SELECT u.id, u.name AS name, "Note" FROM users u', 'id'), true);
+  assert.equal(plain('SELECT u.id, u.name AS name, "Note" FROM users u', 'name'), true);
+  assert.equal(plain('SELECT u.id, u.name AS name, "Note" FROM users u', 'Note'), true);
+  assert.equal(plain('SELECT TOP (10) [id], [name] FROM [dbo].[users]', 'id'), true);
+  assert.equal(plain('SELECT * FROM users LIMIT 5', 'anything'), true);
+  assert.equal(plain('SELECT u.* FROM users u', 'id'), true);
+  assert.equal(plain('SELECT *, parent_id AS id FROM tree', 'id'), false);
+  assert.equal(plain('SELECT name FROM users', 'id'), false);
+  assert.equal(edits.isPlainColumn(null, 'id'), false);
+});
+
 test('literals read back exactly in every engine', () => {
   assert.equal(edits.quoteLiteral("O'Brien", 'postgres'), "'O''Brien'");
   assert.equal(edits.quoteLiteral(null, 'mysql'), 'NULL');
@@ -191,7 +212,9 @@ test('the safety check flags writes and statements that are hard to undo', () =>
   eq(risks('select 1; drop table t; truncate u'), [[2, 'drop'], [3, 'truncate']]);
   eq(risks('ALTER TABLE t DROP COLUMN c'), [[1, 'drop']]);
   eq(risks('ALTER TABLE t ADD COLUMN c int'), [[1, 'write']]);
-  eq(risks('WITH gone AS (DELETE FROM t RETURNING *) SELECT count(*) FROM gone'), [[1, 'write']]);
+  eq(risks('WITH gone AS (DELETE FROM t RETURNING *) SELECT count(*) FROM gone'), [[1, 'delete-all']], 'a data-modifying CTE without WHERE empties the table');
+  eq(risks('WITH gone AS (DELETE FROM t WHERE id = 1 RETURNING *) SELECT count(*) FROM gone'), [[1, 'write']]);
+  eq(risks('WITH s AS (SELECT id FROM t FOR UPDATE) UPDATE t SET a = 1 FROM s WHERE t.id = s.id'), [[1, 'write']]);
   eq(risks('WITH x AS (SELECT 1) DELETE FROM t'), [[1, 'delete-all']]);
   eq(risks('WITH x AS (SELECT 1) SELECT * FROM x'), []);
   eq(risks('EXPLAIN ANALYZE DELETE FROM t'), [[1, 'delete-all']]);
@@ -203,6 +226,19 @@ test('the safety check flags writes and statements that are hard to undo', () =>
   eq(risks('-- DROP TABLE t\nSELECT 1 /* DELETE FROM t */'), [], 'comments are not code');
   eq(risks('EXEC sp_rename N\'a\', N\'b\'', 'mssql'), [[1, 'write']]);
   eq(risks('CREATE FUNCTION f() RETURNS int AS $$ DELETE FROM t; SELECT 1 $$ LANGUAGE sql'), [[1, 'write']]);
+  // SQL Server batches: control flow and bare procedure calls are not reads.
+  eq(risks('IF OBJECT_ID(N\'t\') IS NOT NULL DROP TABLE t', 'mssql'), [[1, 'drop']], 'a DROP behind IF is still a DROP');
+  eq(risks('IF @x = 1 BEGIN DELETE FROM a END ELSE BEGIN DELETE FROM b WHERE id = 1 END', 'mssql'), [[1, 'delete-all']]);
+  eq(risks('IF @x = 1 BEGIN UPDATE a SET n = 1 WHERE id = 2 END', 'mssql'), [[1, 'write']]);
+  eq(risks('WHILE @i < 3 BEGIN INSERT INTO t VALUES (@i); END', 'mssql').length, 1);
+  eq(risks("sp_rename N'a', N'b'", 'mssql'), [[1, 'write']], 'a bare procedure call may change anything');
+  eq(risks('[dbo].[cleanup]', 'mssql'), [[1, 'write']]);
+  eq(risks("IF @x = 1 PRINT 'x'; BEGIN TRANSACTION; DECLARE @n int; SET @n = 1; WAITFOR DELAY '00:00:01'", 'mssql'), []);
+  eq(risks('CREATE TABLE c (id int REFERENCES p ON DELETE CASCADE ON UPDATE CASCADE)'), [[1, 'write']]);
+  eq(risks('INSERT INTO t (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET n = 2'), [[1, 'write']]);
+  eq(risks('INSERT INTO t (id) VALUES (1) ON DUPLICATE KEY UPDATE n = 2', 'mysql'), [[1, 'write']]);
+  eq(risks('FLUSH PRIVILEGES', 'mysql'), [[1, 'write']]);
+  eq(risks('RECONFIGURE', 'mssql'), [[1, 'write']]);
   assert.match(safety.readOnlyPrefix('postgres'), /READ ONLY;\n$/);
   assert.match(safety.readOnlyPrefix('mysql'), /^SET SESSION TRANSACTION READ ONLY;/);
   assert.equal(safety.readOnlyPrefix('mssql'), null);

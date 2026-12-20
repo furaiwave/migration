@@ -66,7 +66,12 @@ async function main() {
     };
     const token = 'dbf-' + 'a'.repeat(32);
     const bodies = [];
-    let conflictNext = false, rowsServed = 0;
+    let conflictNext = false, rowsServed = 0, folderMissing = false, slowFailTable = null, slowOpenTable = null;
+    const shopToken = 'dbfdir-' + 'c'.repeat(32), stockToken = 'dbfdir-' + 'd'.repeat(32);
+    const folderTables = [
+      { name: 'CLIENTS.DBF', size: 4096, modified: '2026-12-20T09:00:00.000Z', records: 40, memo: true },
+      { name: 'ORDERS.DBF', size: 2048, modified: '2026-12-20T09:00:00.000Z', records: 2, memo: false },
+    ];
     const fields = [
       { name: 'NAME', type: 'C', length: 20, decimals: 0, editable: true, reason: null },
       { name: 'AMOUNT', type: 'N', length: 8, decimals: 2, editable: true, reason: null },
@@ -84,7 +89,20 @@ async function main() {
       const body = request.postData ? JSON.parse(request.postData) : null;
       if (body) bodies.push({ route, body });
       if (request.method === 'OPTIONS') data = {};
+      else if (route === '/dbf/edit/folder') {
+        if (folderMissing) { status = 400; data = { statusCode: 400, message: 'The DBF folder is missing: shop' }; }
+        else data = { name: body.folder === stockToken ? 'stock' : 'shop', tables: body.folder === stockToken ? [] : folderTables };
+      }
+      else if (route === '/dbf/edit/open' && slowOpenTable && body.table === slowOpenTable) {
+        setTimeout(() => void send('Fetch.fulfillRequest', { requestId, responseCode: 200, responseHeaders: [{ name: 'Content-Type', value: 'application/json' }, { name: 'Access-Control-Allow-Origin', value: '*' }], body: Buffer.from(JSON.stringify(table)).toString('base64') }).catch(() => {}), 1800);
+        return;
+      }
       else if (route === '/dbf/edit/open') data = table;
+      else if (route === '/dbf/edit/rows' && slowFailTable && body.table === slowFailTable) {
+        // An answer for the previous table that arrives late, and fails.
+        setTimeout(() => void send('Fetch.fulfillRequest', { requestId, responseCode: 500, responseHeaders: [{ name: 'Content-Type', value: 'application/json' }, { name: 'Access-Control-Allow-Origin', value: '*' }], body: Buffer.from(JSON.stringify({ statusCode: 500, message: 'Late failure of the previous table' })).toString('base64') }).catch(() => {}), 500);
+        return;
+      }
       else if (route === '/dbf/edit/rows') { rowsServed++; data = { total: rows.length, rows }; }
       else if (route === '/dbf/edit/update') {
         if (conflictNext) { status = 409; data = { statusCode: 409, message: 'The record was changed by another program. Reload it.' }; }
@@ -124,6 +142,20 @@ async function main() {
     assert.ok(await evaluate("document.querySelector('[data-dbf-editor]').textContent.includes('Records cannot be added to a table with an index')"));
     assert.ok(await evaluate("document.querySelector('[data-dbf-editor]').textContent.includes('its save will overwrite your change')"), 'the editor warns about records open in the legacy program');
     console.log('PASS: the desktop app opens a table by token and shows records, deleted ones marked.');
+
+    // Searching and paging read records again, but never reopen the table: each opening starts a
+    // new editing session, so the next save would make yet another backup.
+    const opens = () => bodies.filter(b => b.route === '/dbf/edit/open').length;
+    const openedOnce = opens(), rowsBefore = rowsServed;
+    await evaluate("(() => { const input = document.querySelector('[data-dbf-editor] input[type=search]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'Tea'); input.dispatchEvent(new Event('input', { bubbles: true })); })()");
+    for (let i = 0; i < 50 && rowsServed === rowsBefore; i++) await sleep(100);
+    assert.ok(rowsServed > rowsBefore, 'search reads records again');
+    assert.equal(bodies.filter(b => b.route === '/dbf/edit/rows').at(-1).body.search, 'Tea');
+    await evaluate("(() => { const input = document.querySelector('[data-dbf-editor] input[type=search]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ''); input.dispatchEvent(new Event('input', { bubbles: true })); })()");
+    await waitFor("document.querySelectorAll('[data-dbf-row]').length === 2");
+    await sleep(400);
+    assert.equal(opens(), openedOnce, 'search does not reopen the table');
+    console.log('PASS: searching reads records again without reopening the table.');
 
     // Edit a record: read-only fields say why; only changed values are sent.
     await evaluate("document.querySelector('[data-dbf-row=\"1\"]').click()");
@@ -172,6 +204,78 @@ async function main() {
     assert.ok(await evaluate("document.querySelector('[data-dbf-form]').textContent.includes('delete records in the program that owns it')"));
     assert.deepEqual(errors, []);
     console.log('PASS: a table whose records cannot be deleted here says why and keeps the button off.');
+
+    // Folders work like connections: saved in the desktop app, listed with their tables, opened by name.
+    Object.assign(table, { canDelete: true, deleteReason: null, notice: null });
+    await send('Page.addScriptToEvaluateOnNewDocument', { source: "window.__folders=[{token:'" + shopToken + "',name:'shop'}];window.__shown=[];window.dataMigratorDesktop={updates:{get:" + state + ",check:" + state + ",download:" + state + ",install:" + state + ",onChange:()=>()=>{}},files:{openSqlite:async()=>null,createSqlite:async()=>null,openDbf:async()=>null,showDbfBackups:async()=>{},listDbfFolders:async()=>window.__folders.slice(),addDbfFolder:async()=>{const f={token:'" + stockToken + "',name:'stock'};window.__folders.push(f);return f},showDbfFolder:async(t)=>{window.__shown.push(t)},forgetDbfFolder:async(t)=>{window.__folders=window.__folders.filter(f=>f.token!==t);return true}}};" });
+    bodies.length = 0;
+    await send('Page.navigate', { url: base + '/?view=dbf' });
+    await waitFor("!!document.querySelector('[data-dbf-folder=\"" + shopToken + "\"]')");
+    await evaluate("document.querySelector('[data-dbf-folder=\"" + shopToken + "\"]').click()");
+    await waitFor("document.querySelectorAll('[data-dbf-table]').length === 2");
+    assert.ok(await evaluate("document.querySelector('[data-dbf-table=\"CLIENTS.DBF\"]').textContent.includes('40')"), 'record counts are listed');
+    await evaluate("document.querySelector('[data-dbf-table=\"ORDERS.DBF\"]').click()");
+    await waitFor("document.querySelectorAll('[data-dbf-row]').length === 2");
+    assert.deepEqual(bodies.find(b => b.route === '/dbf/edit/open').body, { folder: shopToken, table: 'ORDERS.DBF' });
+    assert.ok(bodies.filter(b => b.route.startsWith('/dbf/edit/') && b.route !== '/dbf/edit/folder').every(b => b.body.folder === shopToken && b.body.table === 'ORDERS.DBF' && !('file' in b.body)), 'tables of a folder are named by folder token and table name');
+    assert.equal(await evaluate("document.querySelector('[data-dbf-file]').textContent"), 'shop / ORDERS.DBF');
+    assert.equal(await evaluate("document.querySelector('[data-dbf-table=\"ORDERS.DBF\"]').getAttribute('aria-current')"), 'true');
+    await captureUI('dbf-editor-folder');
+    console.log('PASS: a saved folder lists its tables, and a table opens by folder token and name.');
+
+    // New tables saved into the folder show after Refresh; the folder opens in the file manager.
+    folderTables.push({ name: 'GOODS.DBF', size: 1024, modified: '2026-12-20T10:00:00.000Z', records: 0, memo: false });
+    await evaluate("[...document.querySelectorAll('[data-dbf-sources] button')].find(b => b.getAttribute('aria-label') === 'Refresh tables').click()");
+    await waitFor("document.querySelectorAll('[data-dbf-table]').length === 3");
+    await evaluate("[...document.querySelectorAll('[data-dbf-sources] button')].find(b => b.getAttribute('aria-label') === 'Show folder').click()");
+    await waitFor("window.__shown.length === 1 && window.__shown[0] === '" + shopToken + "'");
+    console.log('PASS: Refresh lists tables saved into the folder, and the folder opens in the file manager.');
+
+    // Adding a folder selects it; an empty one says how to fill it; removing it keeps the files.
+    await evaluate("[...document.querySelectorAll('[data-dbf-sources] button')].find(b => b.textContent.includes('Add folder')).click()");
+    await waitFor("!!document.querySelector('[data-dbf-folder=\"" + stockToken + "\"][aria-current=true]')");
+    await waitFor("document.querySelector('[data-dbf-sources]').textContent.includes('No .dbf tables in this folder yet')");
+    await evaluate("[...document.querySelectorAll('[data-dbf-sources] button')].find(b => b.getAttribute('aria-label') === 'Remove folder from the list').click()");
+    await waitFor("!document.querySelector('[data-dbf-folder=\"" + stockToken + "\"]')");
+    assert.deepEqual(await evaluate('window.__folders.map(f => f.name)'), ['shop']);
+    console.log('PASS: an added folder is selected, an empty one explains itself, and it can be removed from the list.');
+
+    // A late, failing answer for the previous table never reaches the table opened after it.
+    slowFailTable = 'GOODS.DBF';
+    await evaluate("document.querySelector('[data-dbf-folder=\"" + shopToken + "\"]').click()");
+    await waitFor("!!document.querySelector('[data-dbf-table=\"GOODS.DBF\"]')");
+    await evaluate("document.querySelector('[data-dbf-table=\"GOODS.DBF\"]').click()");
+    await sleep(150);
+    // CLIENTS opens slowly: GOODS's failure arrives while it is still opening.
+    slowOpenTable = 'CLIENTS.DBF';
+    await evaluate("document.querySelector('[data-dbf-table=\"CLIENTS.DBF\"]').click()");
+    for (let i = 0; i < 12; i++) {
+      await sleep(100);
+      assert.equal(await evaluate("document.querySelector('[data-dbf-editor]').textContent.includes('Late failure of the previous table')"), false, 'a stale error is not shown on the next table');
+    }
+    await waitFor("document.querySelector('[data-dbf-file]')?.textContent === 'shop / CLIENTS.DBF' && document.querySelectorAll('[data-dbf-row]').length === 2");
+    slowFailTable = null;
+    slowOpenTable = null;
+    console.log('PASS: a late failure for the previous table is dropped.');
+
+    // The table filter applies only while its box is shown: a shorter list hides nothing.
+    for (let i = 1; i <= 8; i++) folderTables.push({ name: 'T' + i + '.DBF', size: 100, modified: '2026-12-20T10:00:00.000Z', records: i, memo: false });
+    await evaluate("[...document.querySelectorAll('[data-dbf-sources] button')].find(b => b.getAttribute('aria-label') === 'Refresh tables').click()");
+    await waitFor("!!document.querySelector('[data-dbf-sources] input[type=search]')");
+    await evaluate("(() => { const input = document.querySelector('[data-dbf-sources] input[type=search]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'T1'); input.dispatchEvent(new Event('input', { bubbles: true })); })()");
+    await waitFor("document.querySelectorAll('[data-dbf-table]').length === 1");
+    folderTables.splice(3);
+    await evaluate("[...document.querySelectorAll('[data-dbf-sources] button')].find(b => b.getAttribute('aria-label') === 'Refresh tables').click()");
+    await waitFor("!document.querySelector('[data-dbf-sources] input[type=search]')");
+    await waitFor("document.querySelectorAll('[data-dbf-table]').length === 3");
+    console.log('PASS: a hidden table filter hides nothing.');
+
+    // A folder that was moved or deleted says so.
+    folderMissing = true;
+    await evaluate("document.querySelector('[data-dbf-folder=\"" + shopToken + "\"]').click()");
+    await waitFor("document.querySelector('[data-dbf-sources] [role=alert]')?.textContent.includes('The DBF folder is missing: shop')");
+    assert.deepEqual(errors, []);
+    console.log('PASS: a missing folder is reported by name.');
   } finally {
     if (socket) socket.close();
     if (browser) browser.kill();

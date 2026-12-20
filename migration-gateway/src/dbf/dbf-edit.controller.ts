@@ -13,7 +13,7 @@ import {
   Min,
 } from 'class-validator';
 import { isSupportedEncoding } from '../addon';
-import { dbfFile } from '../dbf-files';
+import { dbfFolderTables, dbfTable, type DbfFolderListing } from '../dbf-files';
 import { NativeConnectorService } from './native-connector.service';
 import { describeTable, type EditableTable } from './dbf-edit';
 import {
@@ -25,10 +25,19 @@ import {
   type EditRow,
 } from './dbf-write';
 
-/** Editing DBF tables in place: desktop only, by the token of a file the user picked. */
+/**
+ * Editing DBF tables in place: desktop only, by the token of a file the user picked, or by a folder
+ * token and the name of a table directly inside it.
+ */
+
+class FolderDto {
+  @IsString() @Matches(/^dbfdir-[0-9a-f]{32}$/) folder!: string;
+}
 
 class TableDto {
-  @IsString() @Matches(/^dbf-[0-9a-f]{32}$/) file!: string;
+  @IsOptional() @IsString() @Matches(/^dbf-[0-9a-f]{32}$/) file?: string;
+  @IsOptional() @IsString() @Matches(/^dbfdir-[0-9a-f]{32}$/) folder?: string;
+  @IsOptional() @IsString() @MaxLength(255) table?: string;
   /** For tables without a code page mark, the encoding the user confirmed. */
   @IsOptional() @IsString() @MaxLength(40) encoding?: string;
 }
@@ -75,9 +84,15 @@ function valuesOf(dto: ValuesDto): Record<string, string> {
 export class DbfEditController {
   constructor(private readonly connector: NativeConnectorService) {}
 
+  /** The tables of a folder the user added, to choose one to open. */
+  @Post('folder')
+  folder(@Body() dto: FolderDto): DbfFolderListing {
+    return dbfFolderTables(dto.folder);
+  }
+
   @Post('open')
   open(@Body() dto: TableDto): EditableTable {
-    const { path } = dbfFile(dto.file);
+    const { path } = dbfTable(dto);
     const table = describeTable(path, encodingOf(dto));
     // Each opening is a new editing session, and its first change gets a fresh backup.
     startEditing(path);
@@ -86,7 +101,7 @@ export class DbfEditController {
 
   @Post('rows')
   rows(@Body() dto: RowsDto): Promise<{ total: number; rows: EditRow[] }> {
-    return readRows(dbfFile(dto.file).path, {
+    return readRows(dbfTable(dto).path, {
       offset: dto.offset,
       limit: dto.limit,
       search: dto.search ?? '',
@@ -99,7 +114,7 @@ export class DbfEditController {
   @Post('update')
   update(@Body() dto: UpdateDto): Promise<EditRow> {
     return updateRecord(
-      dbfFile(dto.file).path,
+      dbfTable(dto).path,
       {
         recno: dto.recno,
         version: dto.version,
@@ -113,7 +128,7 @@ export class DbfEditController {
   @Post('append')
   append(@Body() dto: ValuesDto): Promise<EditRow> {
     return appendRecord(
-      dbfFile(dto.file).path,
+      dbfTable(dto).path,
       {
         values: valuesOf(dto),
         encoding: encodingOf(dto),
@@ -125,7 +140,7 @@ export class DbfEditController {
   @Post('delete')
   remove(@Body() dto: DeleteDto): Promise<EditRow> {
     return setDeleted(
-      dbfFile(dto.file).path,
+      dbfTable(dto).path,
       {
         recno: dto.recno,
         version: dto.version,

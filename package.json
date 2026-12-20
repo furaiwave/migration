@@ -1,8 +1,9 @@
 {
   "name": "migration",
-  "version": "0.1.8",
+  "version": "0.2.0",
   "private": true,
   "scripts": {
+    "set-version": "node scripts/version.mjs",
     "install:services": "npm --prefix client ci && npm --prefix migration-gateway ci",
     "build:native": "cargo build --release --locked --manifest-path native/db-connector/Cargo.toml",
     "prestart": "npm run build:native",
