@@ -41,6 +41,7 @@ const CONTENT_TYPES: Readonly<Record<string, string>> = {
   '.json': 'application/json; charset=utf-8',
   '.wasm': 'application/wasm',
   '.woff2': 'font/woff2',
+  '.otf': 'font/otf',
   '.woff': 'font/woff',
   '.txt': 'text/plain; charset=utf-8',
 };

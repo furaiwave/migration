@@ -12,7 +12,7 @@ const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))
 
 /** The declarations of the first top-level block opened by `selector {`. */
 function block(selector) {
-  const start = css.search(new RegExp('^' + selector.replace('.', '\\.') + '\\s*\\{', 'm'));
+  const start = css.search(new RegExp('^' + selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*\\{', 'm'));
   assert.ok(start >= 0, `${selector} block not found`);
   const open = css.indexOf('{', start);
   let depth = 0;
@@ -23,10 +23,18 @@ function block(selector) {
   throw new Error(`${selector} block not closed`);
 }
 
-/** Custom properties of a theme block; `.dark` inherits whatever it leaves out from `:root`. */
+/** The themes of src/lib/theme.ts, with their scheme: dark-scheme themes also get the `.dark` class. */
+const themeSource = fs.readFileSync(path.join(root, 'src', 'lib', 'theme.ts'), 'utf8');
+const THEME_LIST = [...themeSource.matchAll(/\{ id: '([\w-]+)', label: '[^']+', scheme: '(light|dark)' \}/g)].map(m => ({ id: m[1], scheme: m[2] }));
+const selectorOf = (id) => id === 'light' ? ':root' : id === 'dark' ? '.dark' : `:root[data-theme="${id}"]`;
+
+/** Custom properties a theme ends up with: `:root`, then `.dark` for dark schemes, then its own block. */
 function tokens(selector) {
   const read = (sel) => Object.fromEntries([...block(sel).body.matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)].map(m => [m[1], m[2].trim()]));
-  return selector === ':root' ? read(':root') : { ...read(':root'), ...read(selector) };
+  if (selector === ':root') return read(':root');
+  if (selector === '.dark') return { ...read(':root'), ...read('.dark') };
+  const scheme = THEME_LIST.find(t => selectorOf(t.id) === selector)?.scheme;
+  return { ...read(':root'), ...(scheme === 'dark' ? read('.dark') : {}), ...read(selector) };
 }
 
 /** Resolves var(--x) chains within a theme. */
@@ -66,7 +74,7 @@ function contrast(a, b) {
   return (hi + 0.05) / (lo + 0.05);
 }
 
-const THEMES = [':root', '.dark'];
+const THEMES = THEME_LIST.map(t => selectorOf(t.id));
 const hexIn = text => text.match(/#[0-9a-fA-F]{3,8}\b/g) ?? [];
 
 function assertPairs(pairs) {
@@ -78,6 +86,23 @@ function assertPairs(pairs) {
     }
   }
 }
+
+test('every theme of the picker has its palette, and no palette is left over', () => {
+  assert.ok(THEME_LIST.length >= 8, 'themes found in theme.ts: ' + THEME_LIST.map(t => t.id).join(', '));
+  for (const id of ['light', 'dark', 'sunset', 'vaporwave']) assert.ok(THEME_LIST.some(t => t.id === id), id);
+  for (const selector of THEMES) block(selector);
+  const blocks = [...css.matchAll(/^:root\[data-theme="([\w-]+)"\]\s*\{/gm)].map(m => m[1]);
+  assert.deepEqual(blocks.sort(), THEME_LIST.filter(t => !['light', 'dark'].includes(t.id)).map(t => t.id).sort());
+});
+
+test('each added theme sets every colour itself, instead of borrowing the default ones', () => {
+  const base = [...block(':root').body.matchAll(/(--[\w-]+)\s*:/g)].map(m => m[1]).filter(n => n !== '--radius');
+  for (const { id } of THEME_LIST.filter(t => !['light', 'dark'].includes(t.id))) {
+    const own = new Set([...block(selectorOf(id)).body.matchAll(/(--[\w-]+)\s*:/g)].map(m => m[1]));
+    const missing = base.filter(n => !own.has(n));
+    assert.deepEqual(missing, [], id + ' leaves out ' + missing.join(', '));
+  }
+});
 
 test('both themes define the new tokens', () => {
   for (const selector of THEMES) {
@@ -104,6 +129,13 @@ test('display font is bundled', () => {
   assert.ok(pkg.dependencies['@fontsource-variable/tektur'], 'package.json lacks @fontsource-variable/tektur');
 });
 
+test('the Sepia font is bundled and used only by Sepia', () => {
+  const files = [...css.matchAll(/@font-face \{ font-family:"IvyPresto Text"; src:url\("([^"]+)"\)/g)].map(m => m[1]);
+  assert.equal(files.length, 3);
+  for (const file of files) assert.ok(fs.existsSync(path.join(root, 'src', file)), file + ' is missing');
+  const users = [...css.matchAll(/^([^\n@]+)\{[^}]*--font-(?:sans|display):"IvyPresto Text"/gm)].map(m => m[1].trim());
+  assert.deepEqual(users, ['html[data-theme="sepia"]']);
+});
 
 test('no hard-coded colours in index.css outside token blocks', () => {
   let rest = css;

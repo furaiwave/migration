@@ -1,7 +1,7 @@
 {
   "name": "data-migrator",
   "productName": "Data Migrator",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Inspect legacy table files and migrate data between MySQL, MongoDB, PostgreSQL, Microsoft SQL Server and Redis",
   "author": "furaiwave",
   "private": true,

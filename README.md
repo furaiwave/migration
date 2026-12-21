@@ -60,7 +60,22 @@ Source strings and translation keys are English. Other languages live in the tra
 
 Translation catalog: `client/src/i18n/messages.json`. Check it with `cd client` followed by `npm run test:i18n`.
 
-Use the button next to the language selector to switch between light and dark themes. The interface is deliberately hard-edged: square corners, dark outlines on panels and dialogs, unblurred offset shadows and controls that press in when clicked, with fine line icons in both themes. Your choice persists between launches; before a manual selection, the theme follows the system preference.
+## Themes
+
+Choose a theme in the selector under the language selector:
+
+| Theme | Look |
+| --- | --- |
+| Default (system) | Default light or Default dark, following the system setting |
+| Default light / Default dark | Off-white paper with hot pink and acid lime / a strict night blue |
+| Sunset | Plum dusk, amber and coral, a sun setting behind the workspace |
+| Vaporwave | Indigo night, hot pink and cyan neon, a sun over a wireframe grid |
+| Terminal | Green phosphor on black, amber warnings, monospaced type, faint scanlines |
+| Arctic | Cool white and slate with glacier blue |
+| Sepia | Warm paper and brown ink with sienna and ochre, set in IvyPresto Text |
+| High contrast | Black and white with yellow actions, thick focus rings and underlined links |
+
+Every theme keeps the hard-edged interface (square corners, outlined panels, unblurred offset shadows, controls that press in) and meets WCAG AA contrast for text and syntax colours, which `npm run test:theme` in `client` checks. Your choice persists between launches; **Default (system)** forgets it and follows the system again. Palettes live in `client/src/index.css`, one block per theme, and the list in `client/src/lib/theme.ts`.
 
 ## Migration size
 

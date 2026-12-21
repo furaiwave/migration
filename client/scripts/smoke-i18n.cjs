@@ -41,7 +41,7 @@ const server = http.createServer((request, response) => {
   if (file !== dist && !file.startsWith(dist + path.sep)) { response.writeHead(403); response.end(); return; }
   if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(dist, 'index.html');
   const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
-    '.css': 'text/css', '.svg': 'image/svg+xml', '.woff2': 'font/woff2' };
+    '.css': 'text/css', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.otf': 'font/otf' };
   response.setHeader('Content-Type', types[path.extname(file)] || 'application/octet-stream');
   response.end(fs.readFileSync(file));
 });
@@ -170,8 +170,10 @@ async function main() {
     }
     await captureUI('01-empty-light');
     const isDark = "document.documentElement.classList.contains('dark')";
+    // The theme picker: 'Dark theme' and 'Light theme' are the default theme's two schemes.
     const clickTheme = async (label) => {
-      await evaluate("Array.from(document.querySelectorAll('button')).find((button) => button.textContent.trim() === " + JSON.stringify(label) + ").click()");
+      const id = label === 'Dark theme' ? 'dark' : 'light';
+      await evaluate("(() => { const s = document.querySelector('[data-theme-picker]'); s.value = " + JSON.stringify(id) + "; s.dispatchEvent(new Event('change', { bubbles: true })); })()");
     };
     assert.equal(await evaluate(isDark), false, 'first launch follows the light system preference');
     const lightBackground = await evaluate('getComputedStyle(document.body).backgroundColor');
@@ -342,7 +344,7 @@ async function main() {
     console.log('PASS: Japanese language kept after reload; the session is not (nothing about the work is stored).');
     assert.equal(await evaluate(isDark), true, 'dark theme restored after reload');
     assert.equal(await evaluate('document.documentElement.style.colorScheme'), 'dark');
-    await clickTheme(catalog["Light theme"].ja);
+    await clickTheme('Light theme');
     await waitFor('!' + isDark);
     await send('Page.reload');
     await waitFor("document.querySelector('select')?.value === 'ja' && !!document.querySelector('input[accept*=dbf]')");
@@ -350,6 +352,35 @@ async function main() {
     assert.equal(await evaluate('document.documentElement.style.colorScheme'), 'light');
     assert.equal(await evaluate("localStorage.getItem('dbf-inspector:theme')"), 'light');
     console.log('PASS: both themes persist after reload.');
+
+    // Every theme of the picker: its palette, its scheme for native controls, and a saved choice.
+    const themes = [['sunset', 'dark'], ['vaporwave', 'dark'], ['terminal', 'dark'], ['arctic', 'light'], ['sepia', 'light'], ['contrast', 'dark']];
+    const pick = (id) => evaluate("(() => { const s = document.querySelector('[data-theme-picker]'); s.value = " + JSON.stringify(id) + "; s.dispatchEvent(new Event('change', { bubbles: true })); })()");
+    const backgrounds = new Set([await evaluate('getComputedStyle(document.body).backgroundColor')]);
+    for (const [id, scheme] of themes) {
+      await pick(id);
+      await waitFor("document.documentElement.dataset.theme === " + JSON.stringify(id));
+      assert.equal(await evaluate(isDark), scheme === 'dark', id + ': scheme');
+      assert.equal(await evaluate('document.documentElement.style.colorScheme'), scheme, id + ': native controls');
+      assert.equal(await evaluate("localStorage.getItem('dbf-inspector:theme')"), id, id + ': saved');
+      backgrounds.add(await evaluate('getComputedStyle(document.body).backgroundColor'));
+      if (id === 'sepia') {
+        await waitFor("[...document.fonts].some((f) => f.family.includes('IvyPresto Text') && f.status === 'loaded')");
+        assert.match(await evaluate('getComputedStyle(document.body).fontFamily'), /^"?IvyPresto Text/, 'sepia: body font');
+      }
+      await captureUI('theme-' + id);
+    }
+    assert.equal(backgrounds.size, themes.length + 1, 'every theme paints its own background');
+    await send('Page.reload');
+    await waitFor("document.documentElement.dataset.theme === 'contrast' && document.querySelector('[data-theme-picker]')?.value === 'contrast'");
+    // Default (system) forgets the choice and follows the system again.
+    await pick('system');
+    await waitFor("document.documentElement.dataset.theme === 'light'");
+    assert.equal(await evaluate("localStorage.getItem('dbf-inspector:theme')"), null);
+    await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
+    await waitFor("document.documentElement.dataset.theme === 'dark'");
+    await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] });
+    console.log('PASS: every theme applies its palette and scheme, persists, and Default (system) follows the system again.');
     assert.deepEqual(exceptions, []);
     console.log('PASS: no browser runtime exceptions.');
   } finally {

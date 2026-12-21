@@ -59,7 +59,7 @@ The archive contains source source data. Restrict access to it and verify restor
 Every release also publishes the image to GitHub Container Registry, built and tested by CI, so the VPS does not need to compile Rust. Set the version in .env:
 
 ~~~sh
-APP_IMAGE=ghcr.io/furaiwave/migration:0.2.0
+APP_IMAGE=ghcr.io/furaiwave/migration:0.2.1
 ~~~
 
 Then start or update with:

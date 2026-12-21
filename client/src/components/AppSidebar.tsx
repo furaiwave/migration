@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Menu, PanelLeftClose, PanelLeftOpen, X } from "lucide-react";
 import { translate, useLanguage } from "@/i18n";
 import { LanguagePicker } from "@/components/LanguagePicker";
-import { ThemeToggle } from "@/components/ThemeToggle";
+import { ThemePicker } from "@/components/ThemePicker";
 import { SessionStatus } from "@/components/SessionStatus";
 import { ClearDataButton } from "@/components/ClearDataButton";
 import { DesktopUpdates } from "@/components/DesktopUpdates";
@@ -110,8 +110,8 @@ export function AppSidebar({
             <DesktopUpdates />
             <SessionStatus />
             <LanguagePicker />
+            <ThemePicker />
             <div className="app-sidebar-actions">
-              <ThemeToggle />
               <ClearDataButton disabled={busy} />
             </div>
           </div>
